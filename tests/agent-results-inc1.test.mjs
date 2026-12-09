@@ -1,7 +1,7 @@
 import './support/container-only.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gatewayProject } from './support/gateway-project.mjs';
 import { outcomeText } from '../plugins/rh/agent-status.js';
@@ -308,4 +308,76 @@ test('launch note, tool definitions, and shipped SKILL.md agree on native branch
   assert.match(skill, /proposal-only request, leave the branch and worktree unmerged/i);
   assert.match(skill, /`activity` with `agent_id`, `turn_id`, and `full_answer: true`/);
   assert.doesNotMatch(skill, /apply_edits|## Check and land/);
+});
+
+test('a late turn-1 receipt while turn 2 is running does not point at turn 2 unfinished work or emit integration instructions', async (t) => {
+  const project = await gatewayProject(t);
+  const session = 'owner';
+  const route = { harness: 'Codex', model: 'gpt-6.2-sol', workspace: 'worktree' };
+  const startHeldFollowUp = async (agent, message, gateName) => {
+    const gate = join(project.dir, gateName);
+    await project.call('followup', { agentId: agent.id, message: message + ' fixture:until=' + gate, session, waitMs: 0 });
+    for (let i = 0; i < 80; i++) {
+      const st = await project.call('status', { agentId: agent.id, session, waitMs: 100 });
+      if (st.turnId > agent.turnId && st.state === 'running') return { id: agent.id, gate, tree: agent.work.worktreePath };
+    }
+    assert.fail('Follow-up never reached running state');
+  };
+
+  // Turn 1 finishes with uncommitted edits; its receipt has not been delivered yet.
+  const open1 = await project.startOpen('Initial uncommitted edits', { session, route, requestId: 'req-late-uncommitted' });
+  await project.write('a.txt', 'turn 1\n', open1.tree);
+  const turn1 = await project.finish(open1);
+  assert.equal(turn1.state, 'done', turn1.error);
+  assert.deepEqual(turn1.work.files, ['a.txt']);
+
+  // Before turn 1's receipt reaches the chat, a follow-up (turn 2) starts and writes unfinished edits.
+  const open2 = await startHeldFollowUp(turn1, 'Follow-up in progress', 'gate-late-uncommitted');
+  t.after(() => writeFile(open2.gate, '').catch(() => {}));
+  await project.write('b.txt', 'turn 2 unfinished\n', open2.tree);
+
+  const lateFull = await project.call('completion', { requests: ['req-late-uncommitted'], session });
+  assert.equal(lateFull.agents[0].turn_id, turn1.turnId);
+  assert.equal(lateFull.agents[0].work.superseded, true);
+  assert.equal(lateFull.agents[0].work.newerTurnRunning, true);
+  assert.deepEqual(lateFull.agents[0].work.files, ['a.txt']);
+  assert.equal(lateFull.agents[0].work.worktreePath, undefined);
+  assert.equal(lateFull.agents[0].work.worktreeBranch, undefined);
+  assert.equal(lateFull.agents[0].worktreePath, undefined);
+  const lateFindings = returnFindings(lateFull);
+  assert.match(lateFindings, /newer turn is currently running/i);
+  assert.doesNotMatch(lateFindings, /bring the wanted edits|inspect the edits in work\.worktreePath|merge the reviewed commit/i);
+
+  const lateDegraded = await project.call('completion', { requests: ['req-late-uncommitted'], session, omitAnswer: true });
+  assert.equal(lateDegraded.agents[0].hasPendingProposal, false);
+  assert.equal(lateDegraded.agents[0].newerTurnRunning, true);
+  assert.equal(lateDegraded.agents[0].worktreePath, undefined);
+  assert.equal(lateDegraded.agents[0].worktreeBranch, undefined);
+
+  // Exact-turn status read for turn 1 while turn 2 is running also marks newerTurnRunning without live worktree paths.
+  const exactDuringRun = await project.call('status', { agentId: turn1.id, session, turnId: turn1.turnId });
+  assert.equal(exactDuringRun.work.superseded, true);
+  assert.equal(exactDuringRun.work.newerTurnRunning, true);
+  assert.equal(exactDuringRun.work.worktreePath, undefined);
+
+  // Finish turn 2 cleanly so no runner is left running.
+  const turn2 = await project.finish(open2);
+  assert.equal(turn2.state, 'done', turn2.error);
+  assert.deepEqual(turn2.work.files, ['a.txt', 'b.txt']);
+
+  // Also test committed turn 1 while turn 2 is running.
+  const committed1 = await project.start('fixture:partial fixture:commit', { session, route, requestId: 'req-late-committed' });
+  assert.equal(committed1.state, 'done', committed1.error);
+  const committed2Open = await startHeldFollowUp(committed1, 'Second turn running', 'gate-late-committed');
+  t.after(() => writeFile(committed2Open.gate, '').catch(() => {}));
+  const lateCommitted = await project.call('completion', { requests: ['req-late-committed'], session });
+  assert.equal(lateCommitted.agents[0].work.superseded, true);
+  assert.equal(lateCommitted.agents[0].work.newerTurnRunning, true);
+  assert.equal(lateCommitted.agents[0].work.worktreePath, undefined);
+  assert.equal(lateCommitted.agents[0].work.worktreeBranch, undefined);
+  assert.equal(lateCommitted.agents[0].work.inspect, undefined);
+  const lateCommittedFindings = returnFindings(lateCommitted);
+  assert.match(lateCommittedFindings, /newer turn is currently running/i);
+  assert.doesNotMatch(lateCommittedFindings, /merge the reviewed commit/i);
+  await project.finish(committed2Open);
 });

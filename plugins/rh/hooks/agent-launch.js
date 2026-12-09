@@ -5,7 +5,7 @@ import { withinStartBudget } from './gateway.js';
 import { retryStartSetting, startQuietly, startWithOwnSetting } from './agent-start-window.js';
 import {
   attachTask, beginOpening, deny, endOpening, hasOpeningCarrier, hasTask, isDelegatedId,
-  nativeBinding, newRun, notAttached, refuseRun, rememberStartedBinding,
+  keepForMonitor, nativeBinding, newRun, notAttached, refuseRun, rememberStartedBinding,
 } from './native-tasks.js';
 import { launchNote, mainOnly, markSkillOpened, startBudgetMs } from './agent-submission.js';
 import { registerNativeControlHooks, resumeNativeTask } from './native-task-controls.js';
@@ -52,9 +52,13 @@ async function launch($, e, request, next) {
           // A lower hook may deliberately retype a spawn. Its native agent
           // remains Claude's. The unassigned gateway turn is dismissed below.
           request.task = task;
-          run.accept();
+          if (!run.startUnsafe) run.accept();
           if (task.closing) task.id = spawned.agentId;
           else attachTask($, spawned.agentId, task);
+          if (run.startUnsafe) {
+            if (task.closing) run.release();
+            else keepForMonitor($, task, run);
+          }
         }
         return spawned;
       } finally {

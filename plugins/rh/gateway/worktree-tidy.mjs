@@ -14,6 +14,7 @@ import {
   activeLinkedDirectories,
   branchCheckedOutElsewhere,
   branchTip,
+  changedIncludedFiles,
   isWorktreeLocked,
   verifyWorkspace,
 } from './worktrees.mjs';
@@ -148,15 +149,20 @@ export async function worktreeCleanAt(space, expectedHead, { allowMissing = fals
   if (hasNestedRepo) return false;
 
   const out = await git(space.worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
-  if (!out) return true;
-  const entries = out.split('\0');
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!entry) continue;
-    const status = entry.slice(0, 2);
-    const path = entry.slice(3);
-    if (status[0] === 'R' || status[0] === 'C') i++;
-    if (isLinked(path, leaveOut)) continue;
+  if (out) {
+    const entries = out.split('\0');
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry) continue;
+      const status = entry.slice(0, 2);
+      const path = entry.slice(3);
+      if (status[0] === 'R' || status[0] === 'C') i++;
+      if (isLinked(path, leaveOut)) continue;
+      return false;
+    }
+  }
+  const inc = await changedIncludedFiles(space);
+  if (inc.modified.some((path) => !isLinked(path, leaveOut)) || inc.deleted.some((path) => !isLinked(path, leaveOut))) {
     return false;
   }
   return true;

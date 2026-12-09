@@ -42,7 +42,7 @@ import { runHarness } from './harnesses.mjs';
 import { askAgentQuestion, instructionDelivery } from './steering.mjs';
 import { UnknownOutcome } from './turn-lifecycle.mjs';
 import { prepareWorkspace } from './worktree-preparation.mjs';
-import { createWorkspace, verifyWorkspace } from './worktrees.mjs';
+import { createWorkspace, recordIncludedFiles, verifyWorkspace } from './worktrees.mjs';
 import { revisionRetired } from './worktree-edits.mjs';
 import { disabledMessage } from '../disabled-harnesses.js';
 
@@ -165,6 +165,7 @@ async function runTurn(ctx, row, origin) {
         signal: ctl.signal,
         settingsRoot: root,
       });
+      if (prepared.includedFiles > 0) await recordIncludedFiles(space).catch(() => {});
       if (!ctl.signal.aborted) {
         space = { ...space, preparation: { turn: row.id, ...prepared } };
         setWorktreePreparation(db, row.agentId, space.preparation);

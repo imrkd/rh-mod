@@ -52,7 +52,10 @@ export async function resumeNativeTask($, e, next) {
   let native;
   try {
     native = await startQuietly($, session, next, () => next(e), () => { run.startUnsafe = true; });
-    if (native?.agentId) run.accept();
+    if (native?.agentId) {
+      if (run.startUnsafe) keepForMonitor($, task, run);
+      else run.accept();
+    }
     return native;
   } finally {
     if (!native?.agentId) await refuseRun($, task, run);
@@ -98,7 +101,7 @@ export async function followUpNativeTask($, agentId, message, next) {
       if (window.changed && ack.isDelivered && !run.wake.started) run.startUnsafe = true;
       return ack;
     }, () => { run.startUnsafe = true; }, wakeDeadline);
-    if (sent.isDelivered) { run.accept(); return agents; }
+    if (sent.isDelivered && !run.startUnsafe) { run.accept(); return agents; }
   } catch (error) {
     await logNative($, 'could not resume native task: ' + String(error.message || error));
   }
