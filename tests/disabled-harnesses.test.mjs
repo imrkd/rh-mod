@@ -304,17 +304,26 @@ test('a queued turn disabled before its runner starts fails with the usual sente
 
 test('a turn disabled during worktree preparation before the harness starts fails without starting the harness', async (t) => {
   const project = await gatewayProject(t);
-  await project.write('.gitignore', 'node_modules/\n');
-  await project.write('package.json', JSON.stringify({ name: 'fixture', version: '1.0.0' }) + '\n');
-  await project.write('package-lock.json', JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages: {} }) + '\n');
-  project.commit('Add lockfile');
+  await project.write('.gitignore', '.env\n');
+  await project.write('.worktreeinclude', '.env\n');
+  project.commit('Add .worktreeinclude');
+  await project.write('.env', 'TOKEN=1\n');
 
-  // Fake npm in PATH: disables Codex while worktree preparation is running, before runHarness starts.
+  // Wrap git in PATH: disables Codex while worktree preparation checks .worktreeinclude ignores, before runHarness starts.
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   const prepBin = join(project.dir, 'prep-bin');
+  const marker = join(project.dir, 'disabled-once');
   await mkdir(prepBin, { recursive: true });
-  await writeFile(join(prepBin, 'npm'), `#!/bin/sh
-echo '{"harness":"Codex","disabled":true}' | ${quote(process.execPath)} --no-warnings ${quote(gateway)} set-harness-disabled >/dev/null
-exit 0
+  await writeFile(join(prepBin, 'git'), `#!/bin/sh
+case " $* " in
+  *" check-ignore "*)
+    if [ ! -f ${quote(marker)} ]; then
+      : > ${quote(marker)}
+      echo '{"harness":"Codex","disabled":true}' | ${quote(process.execPath)} --no-warnings ${quote(gateway)} set-harness-disabled >/dev/null
+    fi
+    ;;
+esac
+exec ${quote(realGit)} "$@"
 `, { mode: 0o700 });
 
   const [started] = await project.call('start', {
