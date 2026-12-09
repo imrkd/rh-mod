@@ -128,9 +128,10 @@ export async function claudeLaunchSettings(request, dir, events, signal) {
     }
     const ask = () => {
       events.activity('Waiting for your permission');
-      return events.permission(describePermission('Connect project MCP server', {
+      const description = describePermission('Connect project MCP server', {
         reason: 'Connect project MCP server ' + name, toolCall: { locations: [{path:server.path}] },
-      }), signal);
+      });
+      return events.permission({ description, rule: null }, signal);
     };
     const status = await serverStatus(origin, dir, name, signal);
     if (status === 'disabled') {

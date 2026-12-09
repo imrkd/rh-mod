@@ -29,11 +29,11 @@ CREATE TABLE IF NOT EXISTS "agent_worktrees"(agent TEXT PRIMARY KEY, space TEXT 
 CREATE TABLE IF NOT EXISTS turn_evidence(turn_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_silence(turn_id INTEGER PRIMARY KEY, model TEXT NOT NULL, milliseconds INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_gateway_revisions(turn_id INTEGER PRIMARY KEY, revision TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS "agent_permissions"(id TEXT PRIMARY KEY,turn INTEGER NOT NULL,description TEXT NOT NULL,decision TEXT);
+CREATE TABLE IF NOT EXISTS "agent_permissions"(id TEXT PRIMARY KEY,turn INTEGER NOT NULL,description TEXT NOT NULL,rule TEXT,decision TEXT);
 CREATE INDEX IF NOT EXISTS pending_agent_permissions ON agent_permissions(turn) WHERE decision IS NULL;
 CREATE TABLE IF NOT EXISTS agent_block_notices(id TEXT PRIMARY KEY,turn INTEGER NOT NULL,cleared INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS "agent_permission_targets"(turn INTEGER PRIMARY KEY,project TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,label TEXT NOT NULL,assignment INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS "agent_project_approvals"(id TEXT PRIMARY KEY,project TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,label TEXT NOT NULL,UNIQUE(project,adapter,profile));
+CREATE TABLE IF NOT EXISTS "agent_project_approvals"(id TEXT PRIMARY KEY,project TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,label TEXT NOT NULL,rule TEXT NOT NULL,UNIQUE(project,adapter,profile,rule));
 CREATE TABLE IF NOT EXISTS receipt_owners(root TEXT NOT NULL,op TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(root,op));
 CREATE TABLE IF NOT EXISTS observations(turn_id INTEGER NOT NULL, kind TEXT NOT NULL, event_key TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
  PRIMARY KEY(turn_id,kind,event_key));

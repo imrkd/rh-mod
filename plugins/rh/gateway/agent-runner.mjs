@@ -36,7 +36,7 @@ import {
   tidyProject,
   worktreeLock,
 } from './agent-worktree.mjs';
-import { awaitPermission, hasAgentApproval, permissionTarget } from './agent-permissions.mjs';
+import { awaitPermission, hasAgentApproval, permissionTarget, resolvePermissionSpec } from './agent-permissions.mjs';
 import { stepLog } from './agent-steps.mjs';
 import { runHarness } from './harnesses.mjs';
 import { askAgentQuestion, instructionDelivery } from './steering.mjs';
@@ -113,9 +113,13 @@ async function runTurn(ctx, row, origin) {
     question: (questions, withdrawn) =>
       askAgentQuestion(db, row.id, questions, AbortSignal.any([ctl.signal, withdrawn])),
     dispatching: () => record('dispatching', 'prompt', ''),
-    hasAgentApproval: () => hasAgentApproval(db, permissionTarget(projectRoot, r, profile?.dir), row.id),
+    hasAgentApproval: (spec) => {
+      const permissionContext = { projectRoot, cwd: space?.cwd || projectRoot };
+      const { rule } = resolvePermissionSpec(spec, permissionContext);
+      return hasAgentApproval(db, permissionTarget(projectRoot, r, profile?.dir), row.id, rule);
+    },
     permission: (spec, withdrawn) => awaitPermission(db, permissionTarget(projectRoot, r, profile?.dir), row.id, spec,
-      withdrawn ? AbortSignal.any([ctl.signal, withdrawn]) : ctl.signal, record),
+      withdrawn ? AbortSignal.any([ctl.signal, withdrawn]) : ctl.signal, record, { projectRoot, cwd: space?.cwd || projectRoot }),
     sessionCost: (amount, currency) => recordSessionCost(db, row.agentId, amount, currency),
     accepted: () => record('accepted', 'prompt', ''),
     thread: (s, m, provider) => {

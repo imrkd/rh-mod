@@ -5,17 +5,17 @@ test('the permissions command routes a choice to its waiting agent', async ($, o
   on('session.id', () => ({ value: session }));
   on('session.root', () => ({ value: '/test/project' }));
   on("session.surfaces", () => ({value:["terminal"]}));
-  const request = (id, agent, adapter, description) => ({
+  const request = (id, agent, adapter, description, rule = null) => ({
     id, requestId:'assignment-' + id, agentId:'agent-' + id, project:'/test/project',
-    agent, adapter, label:'Default profile', description,
+    agent, adapter, label:'Default profile', description, rule,
   });
   const pending = [
-    request('initial','Neon','agy','Read guide.md'),
-    request('first','Astra','Codex','Edit east.md'),
-    request('second','Astra','Codex','Edit west.md'),
-    request('third','Astra','Codex','Edit west.md'),
+    request('initial','Neon','agy','Read guide.md','read_file'),
+    request('first','Astra','Codex','Edit east.md','Edit'),
+    request('second','Astra','Codex','Edit west.md','Edit'),
+    request('third','Astra','Codex','Edit west.md','Edit'),
   ];
-  const grants = [{id:'grant', adapter:'Codex', label:'Default profile', project:'/test/project'}];
+  const grants = [{id:'grant', adapter:'Codex', label:'Default profile', project:'/test/project', rule:'Bash(npm test:*)'}];
   const writes = [];
   on('process.run', (_, e) => {
     const action = e.argv.at(-1);
@@ -147,4 +147,48 @@ test('a permission description over 6,000 characters hides part of the action an
   expect(dialogs[0].options).toEqual(['Deny', 'Allow once']);
   expect(dialogs[0].title).toContain('Part of this action is hidden');
   expect(writes).toEqual([{ session: 'owner', id: 'p-long', requestId: 'assignment-long', decision: 'allow' }]);
+});
+
+test('scoped rules appear in the always choice and non-ruleable requests omit always', async ($, on) => {
+  const pending = [
+    {
+      id: 'p-bash', requestId: 'req-bash', agentId: '11111111-agent',
+      agent: 'Codex', adapter: 'Codex', label: 'Default Codex profile', project: '/project',
+      description: 'npm test -- unit', rule: 'Bash(npm test:*)',
+    },
+    {
+      id: 'p-widen', requestId: 'req-widen', agentId: '22222222-agent',
+      agent: 'Codex', adapter: 'Codex', label: 'Default Codex profile', project: '/project',
+      description: 'Need extra permissions\nCodex keeps these permissions until this turn ends.', rule: null,
+    },
+  ];
+  const writes: any[] = [], dialogs: any[] = [];
+  const answers = ['Always allow `npm test` commands in this project', 'Allow for this assignment'];
+  on('session.id', () => ({ value: 'owner' }));
+  on('session.root', () => ({ value: '/project' }));
+  on('session.surfaces', () => ({ value: ['terminal'] }));
+  on('process.run', (_, e) => {
+    const op = e.argv.at(-1), body = JSON.parse(e.init.stdin);
+    if (op === 'permission-answer') writes.push(body);
+    const value = op === 'permissions' ? { pending, grants: [] } : { applied: true };
+    return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
+  });
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const q = e.questions[0];
+    dialogs.push(q.options.map((o) => o.label));
+    return { result: { questions: e.questions, answers: { [q.question]: answers.shift() } } };
+  });
+
+  await $.tool.call({ tool: 'mcp__rh__review_agent_permission', agent_id: '11111111' });
+  expect(dialogs[0]).toEqual([
+    'Allow once',
+    'Allow for this assignment',
+    'Always allow `npm test` commands in this project',
+    'Deny',
+  ]);
+  expect(writes[0]).toEqual({ session: 'owner', id: 'p-bash', requestId: 'req-bash', decision: 'approve-all' });
+
+  await $.tool.call({ tool: 'mcp__rh__review_agent_permission', agent_id: '22222222' });
+  expect(dialogs[1]).toEqual(['Allow once', 'Allow for this assignment', 'Deny']);
+  expect(writes[1]).toEqual({ session: 'owner', id: 'p-widen', requestId: 'req-widen', decision: 'allow-assignment' });
 });

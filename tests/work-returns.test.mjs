@@ -52,12 +52,18 @@ test('permission controls use the owner dialog and preserve a dismissed request'
     agent: 'Neon',
     adapter: 'agy',
     description: 'Read ../guide.md',
+    rule: 'read_file',
   };
   await askPermission($, 'owner', 'request', permission);
   assert.equal(calls.length, 0);
   assert.match(toasts[0], /waiting/);
   assert.match(dialogs[0].title, /Neon · Antigravity/);
-  assert.deepEqual(dialogs[0].choices.options, ['Allow once', 'Allow for this assignment', 'Always allow for this project', 'Deny']);
+  assert.deepEqual(dialogs[0].choices.options, [
+    'Allow once',
+    'Allow for this assignment',
+    'Always allow `read_file` in this project',
+    'Deny',
+  ]);
   choice = 'Allow once';
   await askPermission($, 'owner', 'request', permission);
   assert.deepEqual(calls[0].body, {
@@ -72,13 +78,16 @@ test('permission controls use the owner dialog and preserve a dismissed request'
   session = 'owner';
   for (const [label, decision] of [
     ['Allow for this assignment', 'allow-assignment'],
-    ['Always allow for this project', 'approve-all'],
+    ['Always allow `read_file` in this project', 'approve-all'],
     ['Deny','deny'],
   ]) {
     choice = label;
     await askPermission($,'owner','request',permission);
     assert.equal(calls.at(-1).body.decision,decision);
   }
+  choice = 'Deny';
+  await askPermission($, 'owner', 'request', { ...permission, id: 'widen', rule: null });
+  assert.deepEqual(dialogs.at(-1).choices.options, ['Allow once', 'Allow for this assignment', 'Deny']);
   choice = 'Revoke standing approval';
   await managePermissions($, () => {}, 'Antigravity');
   assert.equal(calls.at(-1).body.revoke,'standing');

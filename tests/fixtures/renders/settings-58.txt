@@ -11,7 +11,7 @@
  Add named agent ›
 
  Standing permissions  1
- Codex · every request · this project            Revoke ›
+ Codex · Bash(npm test:*) · this project         Revoke ›
 
  Project history
  Saved assignments, replies and usage for this project.
