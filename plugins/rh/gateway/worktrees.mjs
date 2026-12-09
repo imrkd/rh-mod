@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { access, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { git, inRepository } from './git-snapshots.mjs';
+import { git, gitEnv, gitOptions, inRepository } from './git-snapshots.mjs';
 
 export const agentBranchBase = (agentId) => 'rh/agent-' + agentId.slice(0, 8);
 
@@ -218,6 +219,132 @@ export async function noteLinkedDirectory(worktree, path) {
 }
 export async function resetLinkedDirectories(worktree, paths) {
   await writeFile(await linkList(worktree), paths.map((path) => path + '\0').join(''));
+}
+
+// Minimal baseline of git-ignored files copied by .worktreeinclude, kept in the
+// worktree's own Git directory so edits or deletions to them are detected without
+// relying on `git status`.
+async function includedList(worktree) {
+  return join(await git(worktree, ['rev-parse', '--absolute-git-dir']), 'rh-mod-included');
+}
+
+async function fingerprintIncludedFile(full) {
+  const st = await lstat(full).catch(() => null);
+  if (!st) return null;
+  if (!st.isFile()) return 'other:' + st.mtimeMs;
+  if (st.size <= 512 * 1024) {
+    const content = await readFile(full).catch(() => null);
+    if (content) return 'sha:' + st.size + ':' + createHash('sha256').update(content).digest('hex');
+  }
+  return 'stat:' + st.size + ':' + st.mtimeMs;
+}
+
+function checkIgnoredPaths(cwd, paths) {
+  if (!paths.length) return Promise.resolve(new Set());
+  return new Promise((done, fail) => {
+    const child = spawn('git', [...gitOptions, 'check-ignore', '-z', '--stdin'], {
+      cwd,
+      env: gitEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const matched = [];
+    let rest = '', error = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (text) => {
+      const parts = (rest + text).split('\0');
+      rest = parts.pop();
+      for (const path of parts) if (path) matched.push(path);
+    });
+    child.stderr.on('data', (text) => { error = (error + text).slice(-600); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(paths.join('\0') + '\0');
+    child.once('error', fail);
+    child.once('close', (code) => code === 0 || (code === 1 && !error)
+      ? done(new Set(matched))
+      : fail(Error(error.trim() || 'Git could not check ignored files.')));
+  });
+}
+
+async function isDependencyPath(worktree, path, virtualenvs) {
+  const parts = path.split('/');
+  if (parts.includes('node_modules')) return true;
+  for (let i = 1; i < parts.length; i++) {
+    const folder = parts.slice(0, i).join('/');
+    if (!virtualenvs.has(folder)) {
+      virtualenvs.set(folder, await access(join(worktree, folder, 'pyvenv.cfg')).then(() => true, () => false));
+    }
+    if (virtualenvs.get(folder)) return true;
+  }
+  return false;
+}
+
+export async function recordIncludedFiles(space) {
+  const includeFile = join(space.repo, '.worktreeinclude');
+  const rawInclude = await readFile(includeFile, 'utf8').catch(() => '');
+  const activePatterns = rawInclude
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+  if (!activePatterns.length) return {};
+  const matched = (await git(space.worktree, ['ls-files', '--others', '--ignored', '--exclude-from=' + includeFile, '-z']))
+    .split('\0')
+    .filter(Boolean);
+  if (!matched.length) return {};
+  const linked = await linkedDirectories(space.worktree);
+  const reachable = (path) => !linked.some((folder) => path === folder || path.startsWith(folder + '/'));
+  const candidates = [];
+  const virtualenvs = new Map();
+  for (const path of matched) {
+    if (!reachable(path)) continue;
+    if (await isDependencyPath(space.worktree, path, virtualenvs)) continue;
+    candidates.push(path);
+  }
+  const ignored = await checkIgnoredPaths(space.worktree, candidates);
+  const filePath = await includedList(space.worktree);
+  const existing = await readFile(filePath, 'utf8').then(JSON.parse).catch(() => ({}));
+  const manifest = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+  let added = 0;
+  for (const path of candidates) {
+    if (!ignored.has(path) || Object.hasOwn(manifest, path)) continue;
+    const full = join(space.worktree, path);
+    const st = await lstat(full).catch(() => null);
+    if (!st?.isFile()) continue;
+    const fp = await fingerprintIncludedFile(full);
+    if (fp) {
+      manifest[path] = fp;
+      added++;
+    }
+  }
+  if (added) await writeFile(filePath, JSON.stringify(manifest));
+  return manifest;
+}
+
+export async function changedIncludedFiles(space) {
+  const filePath = await includedList(space.worktree).catch(() => '');
+  if (!filePath) return { modified: [], deleted: [], fingerprints: {} };
+  const baseline = await readFile(filePath, 'utf8').then(JSON.parse).catch(() => null);
+  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) {
+    return { modified: [], deleted: [], fingerprints: {} };
+  }
+  const entries = Object.entries(baseline);
+  if (!entries.length) return { modified: [], deleted: [], fingerprints: {} };
+  const modified = [];
+  const deleted = [];
+  const fingerprints = {};
+  for (const [path, expected] of entries) {
+    const current = await fingerprintIncludedFile(join(space.worktree, path));
+    if (current === expected) continue;
+    if (current === null) {
+      deleted.push(path);
+      fingerprints[path] = 'included:missing';
+    } else {
+      modified.push(path);
+      fingerprints[path] = 'included:' + current;
+    }
+  }
+  modified.sort();
+  deleted.sort();
+  return { modified, deleted, fingerprints };
 }
 
 export async function registeredWorktreeInfo(repo, targetPath) {

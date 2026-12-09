@@ -19,6 +19,7 @@ import { applyDisabledHarnesses, isFirstPartyModel, modelAgentTypes, registerAge
 import { publishQuota } from '../plugins/rh/hooks/gateway.js';
 import { toolDefinitions } from '../plugins/rh/hooks/tool-definitions.js';
 import { startSession, systemPromptLine } from '../plugins/rh/hooks/session-hooks.js';
+import { restoreReturns } from '../plugins/rh/hooks/work-returns.js';
 import { gateway } from '../plugins/rh/hooks/gateway.js';
 import { catalogFor, isMonitorActive, loadAllowances, readClaudeAccounts, readLoop, resetPaneData, watch } from '../plugins/rh/hooks/pane-data.js';
 import { agentRowElapsed } from '../plugins/rh/hooks/meter.js';
@@ -306,8 +307,16 @@ function fixture() {
     }
     return chunks;
   };
-  f.report = (status, id = agentId, core = async e => ({text:e.text}), subagentType = f.roster.find(a => a.id === id)?.type ?? 'general-purpose') =>
-    f.dispatch('agent.report', {agentId:id,subagentType,status,text:''}, core);
+  f.report = async (status, id = agentId, core = async e => ({text:e.text}), subagentType = f.roster.find(a => a.id === id)?.type ?? 'general-purpose') => {
+    const result = await f.dispatch('agent.report', {agentId:id,subagentType,status,text:''}, core);
+    if (result && result.consumed === undefined && typeof result.text === 'string') {
+      await f.dispatch('prompt.submit', {
+        origin: { kind: 'task-notification' },
+        text: '<task-notification>\n<task-id>' + id + '</task-id>\n<status>' + status + '</status>\n<result>' + result.text + '</result>\n</task-notification>',
+      }, e => ({ text: e.text }));
+    }
+    return result;
+  };
   f.send = e => f.dispatch('session.send', e, () => ({isDelivered:false,reason:'native path'}));
   f.isolate = (id, origin = {}) => f.dispatch('vcs.isolate', {name:'agent-' + id,from:'/project',for:'agent',agentId:id,base:'fresh',...origin},
     async () => ({path:'/project/.claude/worktrees/agent-' + id,vcs:'git'}));
@@ -2232,4 +2241,67 @@ test('registered Agent worktree launches do not set strictIsolation so worktree.
   const projStart = f.calls.find((c) => c.action === 'start' && c.body.requestId === 'assign-proj');
   assert.equal(projStart.body.route.workspace, 'project');
   assert.equal(projStart.body.route.strictIsolation, undefined);
+});
+
+test('closing a busy chat before a queued native report reaches prompt.submit releases the receipt and delivers on reopen', async () => {
+  const f = fixture();
+  await registerAgentTypes(f.host);
+  await f.call(event);
+  f.completion = { ...done('Queued while busy'), requestId: event.tool_use_id };
+  await f.step();
+
+  // agent.report returns the report text to Claude Code's queue, but the busy chat has not dequeued prompt.submit yet.
+  const report = await f.dispatch('agent.report', { agentId: f.agentId, subagentType: event.subagent_type, status: 'completed', text: '' }, async e => ({ text: e.text }));
+  assert.match(report.text ?? '', /Queued while busy/);
+  assert.equal(f.returns.get(event.tool_use_id), 'offering', 'must not mark submitted before prompt.submit receives the notification');
+
+  // The busy chat closes before prompt.submit runs.
+  await f.end();
+  assert.equal(f.returns.get(event.tool_use_id), 'pending', 'closing before delivery must release the claim back to pending');
+
+  // Reopening the chat restores pending returns and delivers the result.
+  await restoreReturns(f.host);
+  await f.timer(1200)();
+  assert.equal(f.returns.get(event.tool_use_id), 'submitted');
+  assert.equal(f.prompts.length, 1);
+  assert.match(f.notes.join('\n'), /Queued while busy/);
+});
+
+test('a follow-up whose native wake exceeds 4 seconds falls back to Monitor delivery', async () => {
+  const f = fixture();
+  await registerAgentTypes(f.host);
+  await f.call(event);
+  f.completion = { ...done('Turn 1 answer'), requestId: event.tool_use_id };
+  await f.step();
+  await f.report('completed');
+  f.roster.find(a => a.id === f.agentId).taskStatus = 'completed';
+  f.followup = async ({ requestId }) => response([{ id: 'agent-1', turnId: 2, state: 'running', receipt: requestId }]);
+  f.host.session.send = async () => ({ isDelivered: true });
+  f.env.set(summaries, 'false');
+
+  const before = new Set(f.timers);
+  const send = followUpNativeTask(f.host, 'agent-1', 'Check the other caller.');
+  await flush();
+  const [wait] = [...f.timers].filter(t => !before.has(t) && t.ms > 1200);
+  assert.ok(wait, 'expected wake timeout timer');
+  // The wake does not fire turn.start within 4 seconds.
+  await wait.fire();
+  assert.equal((await send)[0].turnId, 2);
+
+  // Turn 2 finishes on the gateway; Monitor fallback must deliver the result instead of native ownership swallowing it.
+  const followReq = f.calls.find(c => c.action === 'followup').body.requestId;
+  f.completion = {
+    requestId: followReq,
+    noticeLabel: 'Sol',
+    agents: [{ agentId: 'agent-1', agent: 'Sol', turn_id: 2, state: 'done', answer: 'Turn 2 via fallback' }],
+  };
+  await f.timer(1200)();
+  assert.equal(f.returns.get(followReq), 'submitted');
+  assert.equal(f.prompts.length, 1);
+  assert.match(f.notes.join('\n'), /Turn 2 via fallback/);
+
+  // A late native step/report arriving after the fallback must not duplicate delivery.
+  assert.deepEqual(await f.step(), [{ kind: 'stop', stopReason: null, usage: null }]);
+  assert.ok((await f.report('failed')).consumed);
+  assert.equal(f.prompts.length, 1);
 });

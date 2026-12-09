@@ -21,7 +21,7 @@ function fixture({early = false, queue = false, deny, startGate, stopDenied, low
       assert.equal(argv.at(-1),'chat-return');
       const {action,requestId} = JSON.parse(stdin);
       assert.equal(requestId,'receipt');
-      assert.ok(['submitted','saved'].includes(action));
+      assert.ok(['submitted','saved','release'].includes(action));
       acknowledged.push(action === 'submitted');
       done(action === 'submitted');
       return {exitCode:0,stdout:'{"recorded":true}'};
@@ -187,4 +187,21 @@ test('announceQuestion delivers question data through Monitor context without ch
   refused.$.ui.toast = text => toasts.push(text);
   await announceQuestion(refused.$, 'chat', 'An agent has a question about its assignment.', 'Question payload');
   assert.match(toasts[0], /agent question.*Agents pane/i);
+});
+
+test('closing a busy chat before a queued Monitor notice reaches it releases the receipt instead of marking it saved', async () => {
+  const actions = [], toasts = [];
+  const f = fixture({ queue: true });
+  f.$.ui.toast = text => toasts.push(text);
+  f.$.process.run = async (argv, { stdin }) => {
+    assert.equal(argv.at(-1), 'chat-return');
+    actions.push(JSON.parse(stdin).action);
+    return { exitCode: 0, stdout: '{"recorded":true}' };
+  };
+  const announced = announce(f);
+  await announced.started;
+  assert.deepEqual(actions, [], 'receipt is still offering while queued in a busy chat');
+  await forgetFinishNotices(f.$, 'chat');
+  assert.deepEqual(actions, ['release']);
+  assert.deepEqual(toasts, []);
 });

@@ -761,3 +761,70 @@ test('stale-cleaned (cleanupPeriodDays) worktrees report integrated and removed 
   assert.match(note, /already integrated.*removed/i);
   assert.doesNotMatch(note, /merge the reviewed commit|work\.worktreeBranch|not merged yet/i);
 });
+
+test('edits or deletions of .worktreeinclude copied ignored files keep the worktree and report the files', async (t) => {
+  const project = await gatewayProject(t);
+  await project.write('.gitignore', '.env\nconfig/local.json\n');
+  await project.write('.worktreeinclude', '.env\nconfig/local.json\n');
+  await project.write('app.txt', 'base\n');
+  project.commit('Base');
+  await project.write('.env', 'PORT=3000\n');
+  await project.write('config/local.json', '{"debug":false}\n');
+
+  // 1. Editing only a copied ignored file keeps the worktree and reports the file.
+  const openEdit = await project.startOpen('Edit copied env', { session: 'owner', requestId: 'req-env-edit' });
+  await project.write('.env', 'PORT=4000\n', openEdit.tree);
+  const edited = await project.finish(openEdit);
+  assert.equal(edited.state, 'done', edited.error);
+  assert.equal(edited.work.application, 'in worktree');
+  assert.equal(edited.work.uncommitted, true);
+  assert.equal(edited.work.workspaceRemoved, undefined);
+  assert.ok(edited.work.worktreePath);
+  assert.equal(await readFile(join(edited.work.worktreePath, '.env'), 'utf8'), 'PORT=4000\n');
+  assert.deepEqual(edited.work.files, ['.env']);
+  assert.deepEqual(edited.work.ignoredFiles, ['.env']);
+  assert.equal(edited.outcome?.files, 1);
+  assert.equal(await readFile(join(project.root, '.env'), 'utf8'), 'PORT=3000\n');
+
+  const editReceipt = await project.call('completion', { requests: ['req-env-edit'], session: 'owner' });
+  const editNote = returnFindings(editReceipt);
+  assert.match(editNote, /\.env/);
+  assert.match(editNote, /ignored/i);
+
+  // Reverting the copied ignored file back to its copied contents lets the worktree retire.
+  await project.write('.env', 'PORT=3000\n', edited.work.worktreePath);
+  const reverted = await project.followUp(edited, 'Revert copied env', { session: 'owner' });
+  assert.equal(reverted.state, 'done', reverted.error);
+  assert.equal(reverted.work.application, 'no changes');
+  assert.equal(reverted.work.workspaceRemoved, true);
+  await assert.rejects(lstat(edited.work.worktreePath), { code: 'ENOENT' });
+
+  // 2. Deleting a copied ignored file also keeps the worktree and reports it as deleted.
+  const openDelete = await project.startOpen('Delete copied config', { session: 'owner', requestId: 'req-env-del' });
+  await rm(join(openDelete.tree, 'config/local.json'));
+  const deleted = await project.finish(openDelete);
+  assert.equal(deleted.state, 'done', deleted.error);
+  assert.equal(deleted.work.application, 'in worktree');
+  assert.equal(deleted.work.uncommitted, true);
+  assert.ok(deleted.work.worktreePath);
+  assert.deepEqual(deleted.work.files, ['config/local.json']);
+  assert.deepEqual(deleted.work.deletedFiles, ['config/local.json']);
+  assert.deepEqual(deleted.work.ignoredFiles, ['config/local.json']);
+  const delReceipt = await project.call('completion', { requests: ['req-env-del'], session: 'owner' });
+  assert.match(returnFindings(delReceipt), /config\/local\.json/);
+
+  // 3. Committing a tracked change while also modifying .env prevents auto-tidy after merge.
+  const openMixed = await project.startOpen('Commit tracked and edit env', { session: 'owner' });
+  await project.write('app.txt', 'updated\n', openMixed.tree);
+  gitIn(openMixed.tree, project.env, 'add', 'app.txt');
+  gitIn(openMixed.tree, project.env, 'commit', '-qm', 'Update app');
+  await project.write('.env', 'PORT=5000\n', openMixed.tree);
+  const mixed = await project.finish(openMixed);
+  assert.equal(mixed.work.uncommitted, true);
+  assert.equal(mixed.work.uncapturedOnDisk, true);
+  assert.deepEqual(mixed.work.files, ['.env', 'app.txt']);
+  assert.deepEqual(mixed.work.ignoredFiles, ['.env']);
+  project.git('merge', '-q', '--no-edit', mixed.work.worktreeBranch);
+  await project.call('list', { session: 'reconcile-mixed-ignored' });
+  assert.equal(await readFile(join(mixed.work.worktreePath, '.env'), 'utf8'), 'PORT=5000\n');
+});

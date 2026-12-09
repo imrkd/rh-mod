@@ -11,7 +11,7 @@ import {
   rawDiff,
 } from './git-snapshots.mjs';
 import { utf8Prefix } from './text-preview.mjs';
-import { activeLinkedDirectories, verifyWorkspace } from './worktrees.mjs';
+import { activeLinkedDirectories, changedIncludedFiles, verifyWorkspace } from './worktrees.mjs';
 import { commitsAhead } from './worktree-tidy.mjs';
 
 export function revisionRetired(space, turn) {
@@ -53,7 +53,8 @@ async function fingerprintPath(worktree, path, status) {
   return status + ':stat:' + st.size + ':' + st.mtimeMs;
 }
 
-async function inspectWorkingTree(worktree, leaveOut, nested) {
+async function inspectWorkingTree(space, leaveOut, nested) {
+  const worktree = space.worktree;
   const out = await git(worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
   const dirtyPaths = new Set();
   const deletedPaths = new Set();
@@ -80,12 +81,26 @@ async function inspectWorkingTree(worktree, leaveOut, nested) {
   for (const [path, status] of pathStatuses) {
     fingerprints[path] = await fingerprintPath(worktree, path, status);
   }
+  const inc = await changedIncludedFiles(space);
+  const ignoredFiles = [];
+  for (const path of [...inc.modified, ...inc.deleted]) {
+    if (isLinked(path, leaveOut) || isNested(path, nested)) continue;
+    dirtyPaths.add(path);
+    ignoredFiles.push(path);
+    if (!(path in fingerprints)) fingerprints[path] = inc.fingerprints[path];
+  }
+  for (const path of inc.deleted) {
+    if (isLinked(path, leaveOut) || isNested(path, nested)) continue;
+    deletedPaths.add(path);
+  }
+  ignoredFiles.sort();
   const uncommitted = dirtyPaths.size > 0 || nested.length > 0 || inProgress;
   return {
     uncommitted,
     dirtyPaths: [...dirtyPaths].sort(),
     deletedPaths: [...deletedPaths].sort(),
     untrackedPaths: [...untrackedPaths].sort(),
+    ignoredFiles,
     nested,
     inProgress,
     fingerprints,
@@ -117,7 +132,7 @@ export async function captureEdits(
   const currentBranch = currentRef.startsWith('refs/heads/') ? currentRef.slice('refs/heads/'.length) : '';
   const leaveOut = await activeLinkedDirectories(space);
   const nested = await listNestedUntrackedRepos(space.worktree, leaveOut);
-  const wt = await inspectWorkingTree(space.worktree, leaveOut, nested);
+  const wt = await inspectWorkingTree(space, leaveOut, nested);
 
   const ahead = await commitsAhead(space.repo, space.head, worktreeHead);
   const hasCommits = ahead > 0;
@@ -196,6 +211,7 @@ export async function captureEdits(
     fileCount: allFiles.length,
     files: allFiles.slice(0, 30),
     ...(deletedFiles.length ? { deletedFiles: deletedFiles.slice(0, 30) } : {}),
+    ...(wt.ignoredFiles.length ? { ignoredFiles: wt.ignoredFiles.slice(0, 30) } : {}),
     preview,
   };
 }

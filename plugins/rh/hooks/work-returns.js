@@ -274,6 +274,11 @@ export function returnFindings(receipt, omitAnswer = false) {
     parts.push(
       'The full receipt could not be read inline. Call activity with agent_id, turn_id, and full_answer: true to retrieve this exact turn’s result and any pending edits before finishing.',
     );
+    if (agents.some((w) => w.newerTurnRunning)) {
+      parts.push(
+        'A newer turn is currently running on this agent, so do not integrate or merge from the worktree yet. Wait for the newer turn to finish or call activity with agent_id to check its progress.',
+      );
+    }
   } else {
     const pendingAgents = agents.filter(
       (w) => w.work?.application === 'in worktree' && !w.work?.superseded,
@@ -283,7 +288,8 @@ export function returnFindings(receipt, omitAnswer = false) {
     const retainedAgents = agents.filter(
       (w) => (w.work?.application === 'retained' && !w.work?.superseded) || (!w.work && w.worktreePath) || (w.work?.uncapturedOnDisk && !w.work?.superseded),
     );
-    const supersededAgents = agents.filter((w) => w.work?.superseded);
+    const runningNewerAgents = agents.filter((w) => w.newerTurnRunning || w.work?.newerTurnRunning);
+    const supersededAgents = agents.filter((w) => w.work?.superseded && !w.newerTurnRunning && !w.work?.newerTurnRunning);
     const priorPendingAgents = agents.filter((w) => !w.work && w.priorPending);
     const projectAgents = agents.filter((w) => w.projectEdits || w.workspaceMode === 'project');
     const alreadyMerged = agents.filter((w) => w.work?.application === 'merged' && !w.work?.superseded);
@@ -303,6 +309,13 @@ export function returnFindings(receipt, omitAnswer = false) {
         'The isolated result has uncommitted edits on disk in work.worktreePath (branch work.worktreeBranch, originating checkout: work.repoRoot; not committed or merged yet). ' +
         'If the assignment asked for a change, inspect the edits in work.worktreePath (git -C <worktreePath> status / diff), bring the wanted edits into work.repoRoot yourself (with Git or ordinary tools), verify the checkout before reporting completion — do not wait for the person to ask — and use discard_agent if you copied/squashed edits instead of committing and merging. ' +
         'For a proposal, leave the edits in the worktree.',
+      );
+    }
+    const ignoredFiles = [...new Set(pendingAgents.flatMap((w) => w.work?.ignoredFiles || []))];
+    if (ignoredFiles.length) {
+      parts.push(
+        'Copied Git-ignored files in work.worktreePath were modified or deleted (' + ignoredFiles.join(', ') +
+        '). Git status and diff do not show ignored files; inspect those files directly in work.worktreePath before integrating or discarding.',
       );
     }
     if (pendingAgents.length) {
@@ -326,6 +339,11 @@ export function returnFindings(receipt, omitAnswer = false) {
           ' are still in the worktree. Inspect them before merging or following up.',
         );
       }
+    }
+    if (runningNewerAgents.length) {
+      parts.push(
+        'A newer turn is currently running on this agent, so do not integrate or merge from the worktree yet. Wait for the newer turn to finish or call activity with agent_id to check its progress.',
+      );
     }
     if (supersededAgents.length) {
       parts.push(

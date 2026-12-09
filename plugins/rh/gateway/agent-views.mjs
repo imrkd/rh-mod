@@ -92,7 +92,7 @@ export function projectEdits(db, route, turn) {
   };
 }
 
-export function turnEvidence(db, turn, limit = 1400, { superseded = false } = {}) {
+export function turnEvidence(db, turn, limit = 1400, { superseded = false, newerTurnRunning = false } = {}) {
   const row = getTurnEvidenceDetail(db, turn);
   const data = json(row?.data);
   if (!data) return;
@@ -117,12 +117,12 @@ export function turnEvidence(db, turn, limit = 1400, { superseded = false } = {}
   return {
     ...recorded,
     ...(retained ? {
-      ...(pathPresent ? { worktreePath: workspace } : {}),
-      ...(space.repo ? { repoRoot: space.repo } : {}),
-      ...(branch ? { worktreeBranch: branch } : {}),
+      ...(!newerTurnRunning && pathPresent ? { worktreePath: workspace } : {}),
+      ...(!newerTurnRunning && space.repo ? { repoRoot: space.repo } : {}),
+      ...(!newerTurnRunning && branch ? { worktreeBranch: branch } : {}),
       ...(commit ? { commit } : {}),
-      ...(inspectCmd ? { inspect: inspectCmd } : {}),
-      ...(prepared?.linkedPaths?.length ? { linkedDirectories: prepared.linkedPaths } : {}),
+      ...(!newerTurnRunning && inspectCmd ? { inspect: inspectCmd } : {}),
+      ...(!newerTurnRunning && prepared?.linkedPaths?.length ? { linkedDirectories: prepared.linkedPaths } : {}),
     } : {}),
     application:
       unedited
@@ -141,6 +141,7 @@ export function turnEvidence(db, turn, limit = 1400, { superseded = false } = {}
           ? 'retained'
           : 'no changes',
     ...(superseded ? { superseded: true } : {}),
+    ...(newerTurnRunning ? { newerTurnRunning: true } : {}),
     ...(data.incomplete ? { turnState: row.state, ...(row.error ? { reason: row.error } : {}) } : {}),
     ...(retired ? { workspaceRemoved: true } : {}),
     ...(unedited ? { worktree: 'This agent changed nothing, so its worktree was removed. A follow-up gets a new worktree from HEAD.' } : {}),
@@ -185,9 +186,12 @@ export function agentView(ctx, agentId, full = true, session = '', latestOnly = 
   const stored = getStoredSpace(db, agent.id);
   const workspaceRemovedAt = stored?.removed;
   const isLatest = t.id === latest.id;
-  const superseded = !isLatest && Boolean(getLatestRecordedEvidence(db, agent.id)?.turn > t.id);
-  const work = full ? turnEvidence(db, t.id, undefined, { superseded }) : undefined;
-  const retainedLocation = full && !work && presentSpace && !presentSpace.removed && terminal(state) && !r.discarded
+  const latestState = observed(latest);
+  const newerTurnRunning = !isLatest && (!terminal(latestState) || latestState === 'unknown');
+  const newerCaptureFailed = !isLatest && Boolean(stored?.captureFailedTurn >= latest.id);
+  const superseded = !isLatest && Boolean(getLatestRecordedEvidence(db, agent.id)?.turn > t.id || newerTurnRunning || newerCaptureFailed);
+  const work = full ? turnEvidence(db, t.id, undefined, { superseded, newerTurnRunning }) : undefined;
+  const retainedLocation = full && !work && !superseded && presentSpace && !presentSpace.removed && terminal(state) && !r.discarded
     ? {
         ...(presentOnDisk ? { worktreePath: presentSpace.worktree } : {}),
         ...(presentSpace.repo ? { repoRoot: presentSpace.repo } : {}),

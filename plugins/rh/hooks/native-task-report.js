@@ -3,6 +3,7 @@ import { isDelegatedAgent } from './agent-types.js';
 import { gateway } from './gateway.js';
 import { redraw } from './state.js';
 import { forgetReturn, ownNativeReturn, returnFindings } from './work-returns.js';
+import { watchNativeReport } from './finish-notices.js';
 import { holdStep } from './agent-transcript.js';
 import {
   deferredReport, deliveryFor, getFailure, getTask, hasOpeningTasks, hasTask,
@@ -77,7 +78,7 @@ async function receiveReport($, e, next) {
     const stoppedEarly = e.status === 'stopped' && run.turnId && !matchesRun(run, result);
     if (stoppedEarly)
       await stopAssignment($, task, run, Math.min(deadline, Date.now() + 2000));
-    if (run.delivery === 'monitor') return deferredReport;
+    if (run.delivery === 'monitor' || run.startUnsafe) return deferredReport;
     if (stoppedEarly) {
       result = await gateway($, 'wait-native-return', {...deliveryFor(task, run), waitMs:2300}, deadline, task.root);
     } else if (!result && run.turnId && !run.receiptMissing) {
@@ -121,12 +122,15 @@ async function receiveReport($, e, next) {
       return reviewed;
     }
 
-    try {
-      await gateway($,'chat-return',{...delivery,action:'submitted',nativeReport:true},deadline,task.root);
-    } catch (error) {
-      // The claim succeeded. Still deliver and leave the offering fenced.
-      await logNative($, 'could not acknowledge the native result: ' + String(error.message || error));
+    if (task.closing || await $.session.id() !== task.session) {
+      const released = await gateway($, 'chat-return', { ...delivery, action: 'release' }, Date.now() + 1200, task.root).catch(() => null);
+      if (released?.recorded) claimed = false;
+      return deferredReport;
     }
+    // Wait until prompt.submit actually receives the queued task-notification before
+    // marking the receipt submitted; if the chat closes first, session end releases it.
+    forgetReturn(task.session, run.requestId);
+    watchNativeReport(e.agentId, { ...delivery, root: task.root, nativeReport: true });
     return {...reviewed, text};
   } catch (error) {
     await logNative($, 'native report deferred: ' + String(error.message || error));

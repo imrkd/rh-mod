@@ -4,6 +4,7 @@ import { parseJson as json } from './database.mjs';
 import { getAgent } from './agent-store.mjs';
 import {
   getBatchTurnsInRoot,
+  getLatestTurn,
   getPartialAnswer,
   getTurnAgentRoute,
   getTurnCompletionSummary,
@@ -82,6 +83,19 @@ export async function nextCompletion(ctx, { requests, seenPermissions = [], skip
   return null;
 }
 
+function turnSupersededState(db, agentId, turnId) {
+  const latestTurn = getLatestTurn(db, agentId);
+  const latestState = latestTurn ? observed(latestTurn) : '';
+  const newerTurnRunning = Boolean(
+    latestTurn && latestTurn.id > turnId && (!terminal(latestState) || latestState === 'unknown'),
+  );
+  const latestEvidence = getLatestRecordedEvidence(db, agentId);
+  const stored = getStoredSpace(db, agentId);
+  const newerCaptureFailed = Boolean(latestTurn && latestTurn.id > turnId && stored?.captureFailedTurn >= latestTurn.id);
+  const superseded = Boolean((latestEvidence && latestEvidence.turn > turnId) || newerTurnRunning || newerCaptureFailed);
+  return { latestEvidence, superseded, newerTurnRunning };
+}
+
 async function resultAgents(ctx, rows, receiptRoot) {
   const { db, root } = ctx;
   const answerLimit = 30000;
@@ -93,14 +107,13 @@ async function resultAgents(ctx, rows, receiptRoot) {
     const partial = state === 'unknown' && getPartialAnswer(db, t.id, 10000);
     const presentSpace = getPresentSpace(db, agentId);
     const presentOnDisk = Boolean(presentSpace?.worktree && existsSync(presentSpace.worktree));
-    const space = state === 'unknown' && presentOnDisk ? presentSpace : null;
     const inProject = projectEdits(db, r, t.id);
     const turns = listAgentTurnsUpTo(db, agentId, t.id);
     const owner = receiptRoot === root ? undefined : turnOwner(db, t.id);
     const usageTotal = usageThrough(receiptRoot === root ? turns : turns.filter((turn) => turnOwner(db, turn.id) === owner));
-    const latestEvidence = getLatestRecordedEvidence(db, agentId);
-    const superseded = Boolean(latestEvidence && latestEvidence.turn > t.id);
-    const work = turnEvidence(db, t.id, 1200, { superseded });
+    const { latestEvidence, superseded, newerTurnRunning } = turnSupersededState(db, agentId, t.id);
+    const space = state === 'unknown' && !superseded && presentOnDisk ? presentSpace : null;
+    const work = turnEvidence(db, t.id, 1200, { superseded, newerTurnRunning });
     const retainedLocation = !work && !superseded && presentSpace && !presentSpace.removed && !r.discarded
       ? {
           ...(presentOnDisk ? { worktreePath: presentSpace.worktree } : {}),
@@ -133,6 +146,7 @@ async function resultAgents(ctx, rows, receiptRoot) {
       ...(partial?.text ? { partialOutput: partial.text, ...(partial.clipped ? { partialOutputTruncated: true } : {}) } : {}),
       ...(space ? { workspace: space.cwd } : {}),
       work,
+      ...(newerTurnRunning ? { newerTurnRunning: true } : {}),
       ...retainedLocation,
       ...(priorPending ? { priorPending } : {}),
       ...(inProject ? { projectEdits: inProject } : {}),
@@ -150,8 +164,7 @@ function completionSummary(db, rows, receiptRoot) {
     const space = json(detail?.space) || getStoredSpace(db, agent.id);
     const route = json(detail?.route);
     const retired = Boolean(space && revisionRetired(space, row.id));
-    const latestEvidence = getLatestRecordedEvidence(db, agent.id);
-    const superseded = Boolean(latestEvidence && latestEvidence.turn > row.id);
+    const { superseded, newerTurnRunning } = turnSupersededState(db, agent.id, row.id);
     const hasCommits = data?.commitsAhead !== undefined
       ? data.commitsAhead > 0
       : Boolean(data?.commit && (data.base || space?.head) && data.commit !== (data.base || space?.head));
@@ -177,8 +190,11 @@ function completionSummary(db, rows, receiptRoot) {
       state: observed(row),
       ...(agent.workspace ? { workspace: agent.workspace } : {}),
       hasPendingProposal,
+      ...(superseded ? { superseded: true } : {}),
+      ...(newerTurnRunning ? { newerTurnRunning: true } : {}),
       ...(data?.uncommitted ? { uncommitted: true } : {}),
       ...(data?.uncapturedOnDisk ? { uncapturedOnDisk: true } : {}),
+      ...(hasPendingProposal && data?.ignoredFiles?.length ? { ignoredFiles: data.ignoredFiles } : {}),
       ...((hasPendingProposal || retainedWorktree) && branchName ? { worktreeBranch: branchName } : {}),
       ...((hasPendingProposal || retainedWorktree) && pathPresent ? { worktreePath: space.worktree } : {}),
       ...((hasPendingProposal || retainedWorktree) && space?.repo ? { repoRoot: space.repo } : {}),
