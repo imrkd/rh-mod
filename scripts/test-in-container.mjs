@@ -24,6 +24,10 @@ const inputs = ['tests/container/Dockerfile', 'tests/container/enter.sh', 'packa
 const hash = createHash('sha256');
 for (const file of inputs) hash.update(readFileSync(join(root, file)));
 const image = 'rh-mod-tests:' + hash.digest('hex').slice(0, 12);
+if (!out && args.length === 1 && args[0] === '--print-image') {
+  console.log(image);
+  process.exit(0);
+}
 if (docker(['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) {
   const built = docker(['build', '--tag', image, '--file', 'tests/container/Dockerfile', '.']);
   if (built.status !== 0) process.exit(built.status ?? 1);

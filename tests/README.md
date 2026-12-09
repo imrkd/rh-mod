@@ -37,3 +37,5 @@ node scripts/test-in-container.mjs node tests/permission-dialog-probe.mjs
 Installed harness checks use the project skills in `tests/fixtures/example-repo/`.
 
 To regenerate the checked Settings renders, run `node scripts/test-in-container.mjs --out tests/fixtures/renders node tests/fixtures/terminal-renders.mjs`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the unit suite, strict plugin manifest validation (`--strict`), and `claude plugin test` in this container on pushes to `main`, pull requests, and manual dispatch; the installed suites stay local.
