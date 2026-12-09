@@ -1,0 +1,14 @@
+__pycache__/
+.DS_Store
+node_modules/
+dist/
+*.sqlite
+*.sqlite-*
+*.log
+.env
+.env.*
+.claude/settings.local.json
+.claude/worktrees/
+/local/
+/.agents/
+/.claude/skills/

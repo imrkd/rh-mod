@@ -1,0 +1,63 @@
+import { conversationRows } from './conversation.js';
+import { PANE, paneTabs } from './state.js';
+import { toolReply } from './tools.js';
+import { completeCommand, runCommand } from './commands.js';
+import { composePrompt, endSession, paneClosed, startSession } from './session-hooks.js';
+import { toolDefinitions } from './tool-definitions.js';
+import { drawPane } from './pane.js';
+import { drawAgentRow } from './agent-row.js';
+import { drawAgentUse } from './agent-use.js';
+import { registerAgentTypes } from './agent-types.js';
+import { focusedPaneElement, setAgentScrollFollow, setFocusedPaneElement } from './pane-navigation.js';
+import { catchFinishNotice, finishNotice } from './finish-notices.js';
+import { interceptAgent } from './agent-launch.js';
+import { registerBashTidy } from './bash-tidy.js';
+import { transcriptRows } from './agent-transcript.js';
+import { measureAllowance, measureAllowanceAtStart } from './session-allowance.js';
+
+export async function trackAgentScroll(_, e, next) {
+  const result = await next(e);
+  if (!result?.deny && e.origin.kind === 'person')
+    setAgentScrollFollow(e.offset >= Math.max(0, e.contentRows - e.bodyRows));
+  return result;
+}
+
+export function register(on) {
+  on('ui.focus', { requestId: PANE }, (_, e, next) => {
+    setFocusedPaneElement(e.element);
+    return next(e);
+  });
+  on('ui.scroll', { requestId: PANE, component: 'Pane' }, trackAgentScroll);
+  for (const [key, direction] of [['left', -1], ['right', 1]]) {
+    on('ui.key', { requestId: PANE, component: 'Pane', key }, async ($, e, next) => {
+      const tabs = paneTabs(), index = tabs.indexOf(focusedPaneElement());
+      if (index === -1) return next(e);
+      await $.ui.focus({ requestId: PANE, key: tabs[(index + direction + tabs.length) % tabs.length] });
+      return {};
+    });
+  }
+  interceptAgent(on);
+  registerBashTidy(on);
+  on('prompt.compose', composePrompt);
+  on('prompt.submit', ($, e, next) => finishNotice($, e, next) ?? next(e)).catch(catchFinishNotice);
+  on('session.end', async ($, e, next) => {
+    await endSession($, e.sessionId);
+    return next(e);
+  });
+  on('ui.close', { id: PANE }, paneClosed);
+  on('session.measure', measureAllowance);
+  on('session.start', async ($, e, next) => {
+    const started = startSession($), types = registerAgentTypes($);
+    measureAllowanceAtStart($);
+    await Promise.all([started, types]);
+    return next(e);
+  });
+  on('prompt.autocomplete', {text:/^\/rh(?:[ \t]|$)/i}, completeCommand);
+  for (const [name] of toolDefinitions) on('tool.run', { tool: 'mcp__rh__' + name }, toolReply);
+  on('command.run', { command: 'rh' }, runCommand);
+  conversationRows(on);
+  on('ui.render', { component: 'ToolUse' }, drawAgentUse);
+  on('ui.render', { component: 'AgentRow' }, drawAgentRow);
+  transcriptRows(on);
+  on('ui.render', { component: 'Pane' }, drawPane);
+}

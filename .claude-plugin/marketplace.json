@@ -1,0 +1,17 @@
+{
+  "name": "rh-mod",
+  "version": "0.8.0-preview.25",
+  "description": "Delegate work to your own coding agents from Claude Code.",
+  "owner": {
+    "name": "rh-mod"
+  },
+  "plugins": [
+    {
+      "name": "rh",
+      "version": "0.8.0-preview.25",
+      "source": "./plugins/rh",
+      "description": "Run and follow up with Codex, Antigravity, OpenCode or a named Claude account from Claude Code.",
+      "license": "MIT"
+    }
+  ]
+}

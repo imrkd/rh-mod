@@ -1,0 +1,18 @@
+{
+  "name": "rh-mod",
+  "version": "0.8.0-preview.25",
+  "private": true,
+  "license": "MIT",
+  "description": "Development tooling for rh-mod. The plugin in plugins/rh ships without runtime dependencies.",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test:unit": "node scripts/test-in-container.mjs sh -c 'node --test tests/*.test.mjs'",
+    "test:plugin": "node scripts/test-in-container.mjs claude plugin validate . && node scripts/test-in-container.mjs claude plugin validate plugins/rh && node scripts/test-in-container.mjs claude plugin test plugins/rh",
+    "test:installed": "for suite in installed-pane review-journey public-install package-install claude-handoff claude-native installed-antigravity-write installed-clis installed-native-settings installed-permission installed-steering model-routes permission-dialog-probe; do node scripts/test-in-container.mjs node tests/$suite.mjs || exit; done"
+  },
+  "devDependencies": {
+    "@xterm/headless": "^5.5.0",
+    "esbuild": "0.28.2",
+    "node-pty": "^1.0.0"
+  }
+}

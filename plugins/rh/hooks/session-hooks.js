@@ -1,0 +1,75 @@
+import { resetHostSession } from './host-session.js';
+import { forgetReturns, resetWorkReturns, restoreReturns } from './work-returns.js';
+import { forgetFinishNotices } from './finish-notices.js';
+import { resetNativeTasks, restoreNativeTasks } from './native-tasks.js';
+import { resetAgentLaunches } from './agent-launch.js';
+import { resetBashTidy } from './bash-tidy.js';
+import { resetAgentSubmission } from './agent-submission.js';
+import { resetAgentRows } from './agent-row.js';
+import { resetPermissionDialogs } from './permissions.js';
+import { stopAgentTypes } from './agent-types.js';
+import { endSessionAllowance } from './session-allowance.js';
+import { S, redraw } from './state.js';
+import { pruneWatchedOnClose, readLoop, resetPaneData } from './pane-data.js';
+import { markPaneClosed, resetPaneNavigation } from './pane-navigation.js';
+import { registerTools } from './tools.js';
+import { commandHint } from './command-menu.js';
+
+// Point Claude to the skill before it picks an external agent type.
+export const systemPromptLine =
+  'Open the rh:working-with-agents skill before choosing an agent type for Codex, OpenCode, Antigravity, or a saved Claude account. These agents run in the background and return their answers here.';
+export async function composePrompt($, e, next) {
+  const result = await next(e);
+  if (e.traits?.includes('bare')) return result;
+  return {
+    ...result,
+    sections: [...result.sections, { id: 'rh:working-with-agents', text: systemPromptLine, scope: 'session' }],
+  };
+}
+export function paneClosed($, e, next) {
+  markPaneClosed();
+  pruneWatchedOnClose();
+  return next(e);
+}
+export async function startSession($) {
+  resetHostSession();
+  resetPaneNavigation();
+  resetPaneData();
+  resetAgentRows();
+  resetPermissionDialogs();
+  resetWorkReturns();
+  resetAgentLaunches();
+  resetBashTidy();
+  resetAgentSubmission();
+  await Promise.all([forgetFinishNotices($), resetNativeTasks($)]);
+  await $.command.register({
+    name: 'rh',
+    description: 'Open the Harnesses pane',
+    argumentHint: commandHint,
+    immediate: true,
+  });
+  await registerTools($);
+  await restoreNativeTasks($).catch(async error => {
+    try { await $.ui.log('rh-mod native: restore tasks: ' + String(error?.message || error), {to:'debug'}); }
+    catch { /* Debug log is optional. */ }
+  });
+  await restoreReturns($);
+  try {
+    await readLoop($);
+    if (S.loopAgents.length) redraw($);
+  } catch { /* The host may have no active project yet. */ }
+}
+export async function endSession($, session) {
+  stopAgentTypes();
+  resetPaneNavigation();
+  resetPaneData();
+  resetHostSession();
+  resetAgentRows();
+  resetPermissionDialogs();
+  forgetReturns(session);
+  resetAgentLaunches(session);
+  resetBashTidy();
+  resetAgentSubmission(session);
+  await Promise.all([forgetFinishNotices($, session), resetNativeTasks($, session)]);
+  await endSessionAllowance($);
+}

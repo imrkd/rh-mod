@@ -1,0 +1,18 @@
+ Harnesses  Agents  Settings
+
+ Named agents  2
+ reviewer                                          Edit ›
+ Codex · GPT-6.2-Sol · high effort
+
+ docs-writer                                       Edit ›
+ Antigravity · Gemini 3 Pro · medium effort ·
+ Unavailable
+
+ Add named agent ›
+
+ Standing permissions  1
+ Codex · every request · this project            Revoke ›
+
+ Project history
+ Saved assignments, replies and usage for this project.
+ Clear project history…
