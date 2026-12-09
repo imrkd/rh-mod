@@ -1,17 +1,23 @@
 import { canonicalHarnessName, harnessDisplayName } from '../models.js';
+import { alwaysAllowLabel, ruleSummary } from '../permission-rules.js';
 import { gateway } from './gateway.js';
 
 const ACTION_LIMIT = 6000;
-const decisions = new Map([
-  ['Allow once', 'allow'],
-  ['Allow for this assignment', 'allow-assignment'],
-  ['Always allow for this project', 'approve-all'],
-  ['Deny', 'deny'],
-]);
 const restrictedDecisions = new Map([
   ['Deny', 'deny'],
   ['Allow once', 'allow'],
 ]);
+
+function choicesFor(permission) {
+  if (isActionHidden(permission.description)) return restrictedDecisions;
+  const always = alwaysAllowLabel(permission.rule);
+  return new Map([
+    ['Allow once', 'allow'],
+    ['Allow for this assignment', 'allow-assignment'],
+    ...(always ? [[always, 'approve-all']] : []),
+    ['Deny', 'deny'],
+  ]);
+}
 
 const automaticDialogs = new Map();
 const activeDialogs = new Set();
@@ -80,7 +86,7 @@ export function permissionPrompt(permission) {
 }
 
 async function requestChoice($, session, requestId, permission) {
-  const allowed = isActionHidden(permission.description) ? restrictedDecisions : decisions;
+  const allowed = choicesFor(permission);
   const answer = await askChoice($,
     permissionPrompt(permission),
     { header: 'Permission', options: [...allowed.keys()] },
@@ -204,7 +210,7 @@ export async function managePermissions($, onPending, selected) {
       ...pending.filter(matches).map(requestEntry),
       ...grants.filter(matches).map((grant, i) => ({
         grant,
-        label: 'Approval ' + (i + 1) + ' · ' + destination(grant) + ' · ' + grant.project,
+        label: 'Approval ' + (i + 1) + ' · ' + destination(grant) + ' · ' + ruleSummary(grant.rule) + ' · ' + grant.project,
       })),
     ];
     if (!entries.length) return 'No pending requests or standing approvals for ' +
@@ -223,7 +229,11 @@ export async function managePermissions($, onPending, selected) {
       return 'Agent permissions';
     }
     const grant = entry.grant;
-    const answer = await askChoice($, destination(grant) + '\n' + grant.project, ['Revoke standing approval', 'Keep approval']);
+    const answer = await askChoice(
+      $,
+      [destination(grant), ruleSummary(grant.rule), grant.project].filter(Boolean).join('\n'),
+      ['Revoke standing approval', 'Keep approval'],
+    );
     if (await $.session.id() !== session) return 'Agent permissions';
     if (answer !== 'Revoke standing approval')
       return answer === 'Keep approval' ? 'Standing approval kept.' : 'No choice recorded; standing approval kept.';

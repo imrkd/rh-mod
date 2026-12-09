@@ -10,8 +10,8 @@ test('Settings manages named agents and only revokes the selected standing permi
   let placed = true, online = true;
   on('ui.open', () => ({value:{isPlaced:placed}}));
   let grants = [
-    {id:'one', adapter:'Codex', label:'Default Codex profile', project:'/test/project'},
-    {id:'two', adapter:'Claude', label:'Work', project:'/test/project/sub'},
+    {id:'one', adapter:'Codex', label:'Default Codex profile', project:'/test/project', rule:'Bash(npm test:*)'},
+    {id:'two', adapter:'Claude', label:'Work', project:'/test/project/sub', rule:'Read'},
   ];
   const model = {harness:'Codex',model:'gpt-6.2-sol',alias:'Sol',efforts:['medium','high']};
   let lastRevoke, route;
@@ -48,7 +48,7 @@ test('Settings manages named agents and only revokes the selected standing permi
     viewport:{columns:120,rows:48}, props:{title:'rh-mod',isFocused:true,bodyColumns:58,placement:'dock',scroll:{offset:0,bodyRows:38},view:{}}});
   const text = async () => renderText(await pane.drawn(), 58).join('\n');
   expect(await text()).toContain('Codex · GPT-6.2-Sol · high effort');
-  expect(await text()).toMatch(/^ Claude · Work · every request · sub +Revoke ›$/m);
+  expect(await text()).toMatch(/^ Claude · Work · Read · sub +Revoke ›$/m);
   expect(await pane.find({key:'revoke-pending'})).toBeUndefined();
   await pane.press({key:'revoke-one'});
   expect(lastRevoke).toEqual({session:'settings-chat',revoke:'one'});

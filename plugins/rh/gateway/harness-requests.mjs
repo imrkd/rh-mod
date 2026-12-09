@@ -2,7 +2,7 @@ import { describePermission } from './agent-permissions.mjs';
 
 // Handle inbound permission and question requests from Codex app-server and ACP
 // harnesses, tracking pending prompts so tool completions or model resumes cancel them.
-export function createHarnessRequests({ conn, codex, events, signal, turnEnded, isActive, isClosed, getSession, getTurn }) {
+export function createHarnessRequests({ conn, codex, events, signal, turnEnded, isActive, isClosed, getSession, getTurn, getToolCall, getFileChangePaths }) {
   const pendingRequests = new Map();
   let permissionOutcome = '';
 
@@ -81,9 +81,18 @@ export function createHarnessRequests({ conn, codex, events, signal, turnEnded, 
         throw Error('The harness did not offer a one-time approval for this action.');
       if (execution && p.availableDecisions?.length && !p.availableDecisions.includes('accept'))
         throw Error('Codex did not offer a one-time approval for this action.');
-      const description = describePermission(r.method, p);
+      const knownCall = acp && p.toolCall?.toolCallId ? getToolCall?.(p.toolCall.toolCallId) : null;
+      const mergedCall = knownCall && p.toolCall
+        ? { ...knownCall, ...p.toolCall, rawInput: { ...knownCall.rawInput, ...p.toolCall.rawInput } }
+        : p.toolCall;
+      const requestParams = acp && mergedCall
+        ? { ...p, toolCall: mergedCall }
+        : r.method === 'item/fileChange/requestApproval' && p.itemId
+          ? { ...p, paths: getFileChangePaths?.(p.itemId) || [] }
+          : p;
+      const description = describePermission(r.method, requestParams);
       // Waiting is shown from the pending request. A decision does not replace the current step.
-      const approved = await events.permission(description, reqSignal);
+      const approved = await events.permission({ description, method: r.method, params: requestParams }, reqSignal);
       if (isClosed() || signal.aborted || reqSignal.aborted) return;
       permissionOutcome = approved ? '' : 'Permission denied for ' + description;
       if (acp) {
