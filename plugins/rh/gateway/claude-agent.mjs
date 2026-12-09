@@ -86,14 +86,22 @@ export async function runClaude(route, request, events, signal, dir) {
     '--settings',
     JSON.stringify(launchSettings),
     '--disallowedTools',
-    'mcp__rh__*',
+    'mcp__rh__*,Monitor',
   ];
   if (route.model) args.push('--model', route.model);
   if (route.effort) args.push('--effort', route.effort);
+  const useProcessGroup = process.platform !== 'win32';
   const child = spawn('claude', args, {
     cwd: request.root,
-    env: profileEnv(dir),
+    env: {
+      ...profileEnv(dir),
+      // Headless stream-json keeps stdin open for permission replies, so Claude would
+      // otherwise emit an interim result while background tasks or monitors keep running.
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+      CLAUDE_CODE_DISABLE_CRON: '1',
+    },
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: useProcessGroup,
   });
   const exited = new Promise((resolve, reject) => {
     child.once('error', () => reject(Error('Could not launch Claude Code.')));
@@ -110,7 +118,7 @@ export async function runClaude(route, request, events, signal, dir) {
     stderr = (stderr + chunk).slice(-12000);
   });
   let stopping;
-  const stop = () => (stopping ||= stopChild(child, 600, 1200));
+  const stop = () => (stopping ||= stopChild(child, 600, 1200, { processGroup: useProcessGroup }));
   const abort = () => {
     void stop();
     child.stdout.destroy();
@@ -146,6 +154,19 @@ export async function runClaude(route, request, events, signal, dir) {
       child.once('spawn', resolve);
       child.once('error', reject);
     });
+    const promptId = randomUUID();
+    const matchesPrompt = (item) =>
+      item.user_message_uuid === promptId ||
+      (Array.isArray(item.user_message_uuids) && item.user_message_uuids.includes(promptId));
+    // Resuming a session with orphaned background tasks queues a non-query task-notification
+    // turn (`shouldQuery: false`) that emits an empty `num_turns: 0` result ahead of our prompt.
+    const isBookkeepingResult = (item) =>
+      item.type === 'result' &&
+      item.subtype === 'success' &&
+      !item.is_error &&
+      item.num_turns === 0 &&
+      (typeof item.result !== 'string' || !item.result.trim()) &&
+      (!promptSent || !matchesPrompt(item));
     const startTurn = () => {
       if (promptSent || startupFailure || signal.aborted) return;
       promptSent = true;
@@ -153,7 +174,7 @@ export async function runClaude(route, request, events, signal, dir) {
       if (initialized) clearTimeout(startup);
       events.dispatching?.();
       send({
-        type: 'user', session_id: sid, parent_tool_use_id: null,
+        type: 'user', uuid: promptId, session_id: sid, parent_tool_use_id: null,
         message: { role: 'user', content: request.message },
       });
     };
@@ -283,6 +304,7 @@ export async function runClaude(route, request, events, signal, dir) {
           .finally(() => permissions.delete(id));
         continue;
       }
+      if (isBookkeepingResult(item)) continue;
       if (!item.parent_tool_use_id && item.type === 'stream_event' && item.event?.type === 'message_start')
         modelResponse(item.event.message);
       const notes = stream.feed(item);
@@ -290,6 +312,8 @@ export async function runClaude(route, request, events, signal, dir) {
         for (const request of permissions.values()) request.abort();
         events.harnessEnded?.();
         child.stdin.end();
+        // Drain any trailing shutdown frames (e.g. command_lifecycle) so Claude exits cleanly without EPIPE.
+        child.stdout.resume();
         break;
       }
       if (notes.some((n) => n.type === 'started')) {
@@ -383,7 +407,7 @@ export async function runClaude(route, request, events, signal, dir) {
     if (usage) events.usage(usage);
     clearTimeout(startup);
     signal.removeEventListener('abort', abort);
-    if (child.pid && child.exitCode === null && child.signalCode === null) await stop();
+    if (child.pid) await stop();
     if (stopping) await stopping;
     child.stdout.destroy();
     child.stderr.destroy();

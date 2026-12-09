@@ -84,7 +84,7 @@ var LineFramer = class {
 async function* lineFrames(input, max = DEFAULT_MAX_LINE_BYTES) {
   const frames = [];
   const framer = new LineFramer(max, (line) => frames.push({ line }), (oversized) => frames.push(oversized));
-  for await (const chunk of input) {
+  for await (const chunk of input.iterator({ destroyOnReturn: false })) {
     framer.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     yield* frames;
     frames.length = 0;
@@ -357,15 +357,68 @@ function harnessEnv(harness, extra = {}, base = process.env) {
   for (const [k, v] of Object.entries(extra)) if (v !== void 0) env[k] = v;
   return childEnv(env);
 }
+var groupLeaders = /* @__PURE__ */ new WeakSet();
+var stoppedGroups = /* @__PURE__ */ new WeakSet();
 function spawnHarness(harness, bin, args, opts) {
-  return spawn(bin, args, { cwd: opts.cwd, env: harnessEnv(harness, opts.env), stdio: opts.stdio });
+  const detached = opts.detached ?? process.platform !== "win32";
+  const child = spawn(bin, args, {
+    cwd: opts.cwd,
+    env: harnessEnv(harness, opts.env),
+    stdio: opts.stdio,
+    detached
+  });
+  if (detached && child.pid !== void 0) groupLeaders.add(child);
+  return child;
 }
 var STOP_GRACE_MS = 5e3;
 var KILL_CONFIRM_MS = 2e3;
-async function stopChild(child, graceMs = STOP_GRACE_MS, confirmMs = KILL_CONFIRM_MS) {
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function signalGroup(pid, sig) {
+  try {
+    process.kill(-pid, sig);
+  } catch {
+  }
+}
+function waitGroupGone(pid, ms) {
+  if (!groupAlive(pid)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const deadline = Date.now() + ms;
+    const poll = setInterval(() => {
+      if (!groupAlive(pid)) {
+        clearInterval(poll);
+        resolve(true);
+      } else if (Date.now() >= deadline) {
+        clearInterval(poll);
+        resolve(false);
+      }
+    }, 25);
+  });
+}
+async function drainGroup(child, graceMs, confirmMs, alreadyTermed) {
+  const pid = child.pid;
+  if (pid === void 0 || pid <= 1 || stoppedGroups.has(child)) return;
+  stoppedGroups.add(child);
+  if (!groupAlive(pid)) return;
+  if (!alreadyTermed) signalGroup(pid, "SIGTERM");
+  if (await waitGroupGone(pid, alreadyTermed ? Math.min(graceMs, 400) : graceMs)) return;
+  signalGroup(pid, "SIGKILL");
+  await waitGroupGone(pid, confirmMs);
+}
+async function stopChild(child, graceMs = STOP_GRACE_MS, confirmMs = KILL_CONFIRM_MS, opts) {
   const pid = child.pid !== void 0 ? { pid: child.pid } : {};
+  const useGroup = process.platform !== "win32" && child.pid !== void 0 && child.pid > 1 && (opts?.processGroup ?? groupLeaders.has(child));
   const exited = () => child.exitCode !== null || child.signalCode !== null;
-  if (exited()) return { kind: "already-exited", ...pid };
+  if (exited()) {
+    if (useGroup) await drainGroup(child, graceMs, confirmMs, false);
+    return { kind: "already-exited", ...pid };
+  }
   const gone = new Promise((resolve) => child.once("exit", () => resolve()));
   const within = (ms) => new Promise((resolve) => {
     const t = setTimeout(() => resolve(exited()), ms);
@@ -374,10 +427,24 @@ async function stopChild(child, graceMs = STOP_GRACE_MS, confirmMs = KILL_CONFIR
       resolve(true);
     });
   });
-  child.kill("SIGTERM");
-  if (await within(graceMs)) return { kind: "stopped", ...pid };
+  if (useGroup) signalGroup(child.pid, "SIGTERM");
+  else child.kill("SIGTERM");
+  if (await within(graceMs)) {
+    if (useGroup) await drainGroup(child, graceMs, confirmMs, true);
+    return { kind: "stopped", ...pid };
+  }
+  if (useGroup) signalGroup(child.pid, "SIGKILL");
   child.kill("SIGKILL");
-  if (await within(confirmMs)) return { kind: "killed", afterMs: graceMs, ...pid };
+  if (await within(confirmMs)) {
+    if (useGroup) {
+      stoppedGroups.add(child);
+      if (groupAlive(child.pid)) {
+        signalGroup(child.pid, "SIGKILL");
+        await waitGroupGone(child.pid, confirmMs);
+      }
+    }
+    return { kind: "killed", afterMs: graceMs, ...pid };
+  }
   return { kind: "still-running", ...pid };
 }
 
