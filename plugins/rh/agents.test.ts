@@ -135,7 +135,10 @@ test('the Agent screen offers each state its own action and nothing else', () =>
   expect(drawn.text[2]).toBe('Draft the release note');
   drawn = screen({ state: 'running', harness: 'Claude', adapter: 'Claude', account: 'Work' });
   expect(drawn.controls).toEqual(['Button back-to-agents', 'Button stop-agent']);
-  expect(drawn.all).toContain('To steer this agent, tell Claude in this chat.');
+  expect(drawn.all).toContain('Wait for the turn to finish, then follow up, or stop it.');
+  expect(drawn.all).not.toContain('To steer this agent, tell Claude in this chat.');
+  const noFields = lines(agentPane(ui, agentView({ ...codex, id: 'w1', run: 'r1', summary: 'Draft the release note', elapsedMs: 134000, state: 'running' }), nothing, { width: 58 }), 58).join('\n');
+  expect(noFields).toContain('To steer this agent, tell Claude in this chat.');
 
   // Needs an answer: the question is the subject and is answered here.
   drawn = screen({ state: 'running', awaitingAnswer: true, question });

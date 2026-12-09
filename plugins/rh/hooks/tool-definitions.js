@@ -31,7 +31,7 @@ export const toolDefinitions = [
     'launch_unlisted_agent',
     'Launch an rh-mod background agent from the main conversation. Use only for a model with no registered agent type, normally because the person explicitly named it. For a registered type use Agent. Pass the exact harness or account and model ID from list_models. The result returns to this conversation.',
     {
-      harness: {type:'string', minLength:1, description:'Harness or named account from list_models.'},
+      harness: {type:'string', minLength:1, description:'Harness or saved Claude account from list_models.'},
       model: {type:'string', minLength:1, description:'Exact model ID from list_models, not a shortcut or display name.'},
       effort: {type:'string', enum:effortLevels, description:'Optional effort advertised for the model.'},
       prompt: {type:'string', minLength:1, description:'The assignment to give the agent.'},

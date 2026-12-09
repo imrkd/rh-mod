@@ -2,7 +2,7 @@
 
 Run Codex, OpenCode, Antigravity or another Claude account as a background agent from Claude Code. Keep working in the same conversation while the agent runs; its answer and any edits come back to the chat that assigned it.
 
-<!-- screenshot: Claude Code desktop with a conversation delegating a review to Codex and the /rh side pane open on Harnesses showing Claude accounts and connected harnesses with allowance bars and reset times -->
+<!-- screenshot: Claude Code desktop with a conversation delegating work to several harnesses, their native task rows running in the chat, and the /rh side pane open on the Agents tab beside it -->
 
 ## Install
 
@@ -59,7 +59,7 @@ Open `/rh` to check connected accounts, external harnesses and current allowance
 
 - **Allowances, resets and costs:** **Harnesses** shows `% used` bars and reset countdowns for active windows (session, weekly, monthly, and model- or scope-specific sub-windows), plus Codex limit reset credits (`available`), OpenCode Console Go windows and monthly USD budgets (`left`), and Claude extra-usage credits. The same readings feed into Agent type labels so Claude sees remaining headroom when choosing a model. Aged readings are dimmed with `Last read` (and `(last known)` on Agent types), expired windows drop off, and unreadable readings show `Could not read its allowance.` rather than `0%`. Pay-as-you-go harnesses with no subscription window show `No allowance window` along with provider-reported session costs when available. Use **Refresh** at the bottom to re-check on demand.
 - **Signed-out and disabled harnesses:** a signed-out harness or saved Claude account shows one plain sign-in line (for example, `Signed out · run codex login` or `Signed out · open account to sign in`), is omitted from Agent types, and refuses launches until signed in—distinct from transient read failures. Use **Disable** or **Enable** on any external harness or saved account to stop rh-mod from offering, probing or launching it; already-running agents finish normally, while follow-ups are refused.
-- **Saved Claude accounts:** under **Claude**, choose **Add account ›** to sign in with your browser (with a manual command fallback if the browser does not open) or **Use an existing folder ›** to link an existing Claude profile directory in place. Managed profiles live in `~/.rh-mod/claude-accounts/`. Select a saved account to rename it, check or renew its sign-in (including if the underlying login changed), disable it, or remove it (removing keeps the login on disk and lets running agents finish). Your current Claude session has no disable switch, but you can label it with **Name it ›**.
+- **Saved Claude accounts:** under **Claude**, choose **Add account ›** to sign in with your browser (with a manual command fallback if the browser does not open) or **Use an existing folder ›** to link an existing Claude profile directory in place. Managed profiles live in `~/.rh-mod/claude-accounts/`. Select a saved account to rename it, check or renew its sign-in (including if the underlying login changed), enable it while disabled, or remove it (removing keeps the login on disk and lets running agents finish); disable it from its row on **Harnesses**. Your current Claude session has no disable switch, but you can label it with **Name it ›**.
 
 ## Steering, follow-ups and named agents
 
@@ -79,24 +79,27 @@ Agents run under their own harness and profile permissions. When a harness reque
 
 ## The `/rh` pane and commands
 
-<!-- screenshot: the /rh Agents tab in Claude Code desktop alongside a chat, showing Active (one running agent with its live step), Finished (one completed agent with its edited-file count), and the chat token total at the bottom -->
-
 The `/rh` pane has three tabs:
 
 - **Harnesses** shows your current Claude account, saved Claude accounts, external harnesses, allowance bars, reset times and **Disable**/**Enable** controls.
-- **Agents** lists **Active** agents (putting those waiting on a permission or answer first with **Review ›** or **Answer ›** links) and **Finished** agents (uniform outcomes and edited-file counts), plus this chat's cumulative agent tokens and **Show earlier project work ›** for other chats in the same project. Select any agent to open its detail screen: reply (long replies fold with **Show all ›**; oversized replies are saved to disk with **Copy full reply file path**), **Work** summary (files read/edited, commands run), expandable step log (**Show every step ›**), and inline **Answer**, **Steer**, **Follow up**, **Review ›** and **Stop** controls.
+- **Agents** lists **Active** agents (putting those waiting on a permission or answer first with **Review ›** or **Answer ›** links) and **Finished** agents (uniform outcomes and edited-file counts), plus this chat's cumulative agent tokens and **Show earlier project work ›** for other chats in the same project.
+
+  <!-- screenshot: the /rh Agents tab in Claude Code desktop alongside a chat, showing Active (one running agent with its live step), Finished (one completed agent with its edited-file count), and the chat token total at the bottom -->
+
+  Select any agent to open its detail screen: reply (long replies fold with **Show all ›**; oversized replies are saved to disk with **Copy full reply file path**), **Work** summary (files read/edited, commands run), step log (starts open; toggle with **Hide steps ‹** / **Show every step ›**), and inline **Answer**, **Steer**, **Follow up**, **Review ›** and **Stop** controls.
+
+  <!-- screenshot: an agent detail screen in the /rh pane showing the agent's model and token breakdown, its Reply, the Work summary (files read/edited, commands run), step log, and the Follow up input -->
+
 - **Settings** manages named agents, standing permissions (**Revoke ›**) and **Clear project history…** (deletes recorded assignments, replies, events and usage for this project while keeping account connections, named agents, standing permissions, Claude chats, and any dirty, locked or unmerged worktrees).
 
-<!-- screenshot: an agent detail screen in the /rh pane showing the agent's model and token breakdown, its Reply, the Work summary (files read/edited, commands run), expanded steps, and the Follow up input -->
-
-Usage is always a text reply rather than a fourth tab. Run `/rh usage` for this chat's Claude context, rate limits and prompt cache status (when reported), cumulative delegated tokens by harness and model (`in`, `out`, `cached`), inline allowances and reported costs—or pass `<run>` to inspect one assignment.
+Usage is always a text reply rather than a fourth tab. Run `/rh usage` for this chat's Claude context, rate limits and prompt cache status (when reported), cumulative delegated tokens by harness and model (`in`, `out`, `cached`), inline allowances and reported costs—or pass `<run>` (a run ID or the exact assignment text) to inspect one assignment.
 
 | Command | What it does |
 | --- | --- |
 | `/rh` | Open **Harnesses**. |
 | `/rh agents [<handle>]` | Open **Agents** or one agent's details. |
-| `/rh usage [<run>]` | Print this chat's Claude usage, agent tokens by model, allowances and reported costs. |
-| `/rh permissions [<harness>]` | Review a waiting permission request or revoke a standing approval. |
+| `/rh usage [<run>]` | Print this chat's Claude usage, agent tokens by model, allowances and reported costs. Optional `<run>` takes a run ID or the exact assignment text (not an agent handle). |
+| `/rh permissions [<harness>]` | Review waiting permission requests or revoke standing approvals (optionally filtered by `<harness>`), or decide directly with `<request-id> allow-once` or `deny`. |
 | `/rh stop <handle>` | Stop an active agent in this chat (autocompletes active handles; omit `<handle>` to list them). |
 | `/rh ask <target> [MODEL ::] [on <effort>] <task>` | Start an agent by named agent, model, harness or saved Claude account (autocompletes targets). |
 | `/rh settings` | Open **Settings**. |

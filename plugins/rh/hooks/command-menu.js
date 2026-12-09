@@ -4,8 +4,8 @@ export const settingsDescription = 'Manage named agents and standing permissions
 export const commands = [
   ['', '', 'Open Harnesses or check active agents'],
   ['agents', ' [<handle>]', 'See what agents are doing and what they returned'],
-  ['usage', ' [<run>]', 'See reported agent tokens by model'],
-  ['permissions', ' [<harness>]', 'Answer an agent request or manage saved approvals'],
+  ['usage', ' [<run>]', 'See Claude usage, agent tokens, allowances and costs', 'See Claude usage, agent tokens, allowances and costs (<run>: run ID or exact assignment text, not an agent handle)'],
+  ['permissions', ' [<harness>]', 'Review waiting permissions, revoke standing approvals, or reply by ID', 'Review waiting permissions, revoke standing approvals (optional <harness>), or pass <request-id> allow-once|deny'],
   ['stop', ' <handle>', 'Stop an agent in this chat'],
   ['ask', ' <target> [MODEL ::] [on <effort>] <task>', 'Start an agent'],
   ['settings', '', settingsDescription],
@@ -15,7 +15,7 @@ const spelling = (name, args = '') => '/rh' + (name ? ' ' + name : '') + args;
 export const commandHint = '[' + commands.slice(1).map(([name]) => name).join(' | ') + ']';
 
 export function commandHelp({markdown = false} = {}) {
-  return commands.map(([name, args, help]) =>
+  return commands.map(([name, args, description, help = description]) =>
     (markdown ? '- ' + code(spelling(name, args)) : spelling(name, args)) + ' · ' + help).join('\n');
 }
 

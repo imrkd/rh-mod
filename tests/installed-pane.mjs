@@ -31,7 +31,7 @@ async function check(repo, env) {
   const typeRh = async () => {
     terminal.write('/rh');
     await until('Open the Harnesses pane');
-    await until('Answer an agent request or manage saved approvals');
+    await until('Review waiting permissions, revoke standing approvals, or reply by ID');
     assert.ok(!(await display()).includes('/rh-permissions'), 'The picker still exposes a second rh-mod command');
   };
 
@@ -74,7 +74,7 @@ async function check(repo, env) {
     terminal.write('\t');
     await until('[agents | usage | permissions | stop | ask | settings | help]');
     terminal.write('per');
-    await until('Answer an agent request or manage saved approvals');
+    await until('Review waiting permissions, revoke standing approvals, or reply by ID');
     terminal.write('\t');
     await until('❯ /rh permissions');
     terminal.write('\r');

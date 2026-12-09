@@ -90,7 +90,7 @@ export function agentView(agent, events = [], total = events.length, now = Date.
     // The drawings mark an agent that needs the developer, and one that has ended.
     glyph: phase === 'running' ? '' : phaseGlyph(agent),
     title: agentTask(agent),
-    // An agent on a named Claude account says which.
+    // An agent on a saved Claude account says which.
     facts: [agent.account ? 'Claude · ' + agent.account : carrier(agent), model, phaseLabel(agent),
       elapsed(agent.elapsedMs),
       agent.turnCount > 1 && plural(agent.turnCount, 'turn')].filter(Boolean),
@@ -291,7 +291,12 @@ export function agentPane(ui, view, actions, { width: paneWidth = 58, surface = 
   const steerControl = fields.steer && (terminal ? fields.steer : aside(fields.steer, link('send-steer', 'Send', actions.steer)));
   const followUpControl = fields.followUp && (terminal ? fields.followUp : aside(fields.followUp, link('send-follow-up', 'Send', actions.followUp)));
   const footer = [
-    view.phase === 'running' && view.ownedHere && (steerControl || text('To steer this agent, tell Claude in this chat.', { color: color.dim, wrap: 'wrap' })),
+    view.phase === 'running' && view.ownedHere && (steerControl || text(
+      view.steerable
+        ? 'To steer this agent, tell Claude in this chat.'
+        : 'Wait for the turn to finish, then follow up, or stop it.',
+      { color: color.dim, wrap: 'wrap' },
+    )),
     view.followUp && followUpControl,
     view.active && view.ownedHere && link('stop-agent', 'Stop', actions.stop),
   ].filter(Boolean);

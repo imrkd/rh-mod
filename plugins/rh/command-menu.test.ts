@@ -41,7 +41,9 @@ test('permission help and the typed command reach the project permission control
     }
     return {value:{exitCode:0,stdout:JSON.stringify(value),stderr:''}};
   });
-  expect((await $.command.run({command:'rh',args:'help'})).text).toContain('/rh permissions');
+  const help = (await $.command.run({command:'rh',args:'help'})).text;
+  expect(help).toContain('/rh usage [<run>] · See Claude usage, agent tokens, allowances and costs (<run>: run ID or exact assignment text, not an agent handle)');
+  expect(help).toContain('/rh permissions [<harness>] · Review waiting permissions, revoke standing approvals (optional <harness>), or pass <request-id> allow-once|deny');
   await $.command.run({command:'rh',args:'permissions'});
   expect(readPermissions).toBe(1);
 });

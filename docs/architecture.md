@@ -46,7 +46,7 @@ A permission decision answers a request the native harness is already offering. 
 
 The [pane](../plugins/rh/hooks/pane.js) renders three tabs. **Harnesses** groups availability, Claude accounts and reported allowances, shows one plain sign-in line for signed-out harnesses or accounts (distinct from transient read failures), lets you disable or enable any harness or saved Claude account, and opens account screens. **Agents** shows current work and can include earlier project work, rendering uniform run outcomes and per-turn edited-file counts regardless of workspace mode; an agent's detail screen reads turns, replies and recorded steps. **Settings** contains named agents, standing permissions and history clearing.
 
-The [command menu](../plugins/rh/hooks/command-menu.js) defines the eight commands. [Dispatch](../plugins/rh/hooks/commands.js) handles `/rh`, `/rh agents [<handle>]`, `/rh usage [<run>]`, `/rh permissions [<harness>]`, `/rh stop <handle>`, `/rh ask`, `/rh settings` and `/rh help`. Usage is a text reply. A pane is drawn only by the app hosting the session; a terminal-only host gets no pane from a Remote Control viewer. No browser view, saved flows, saved setups, work preferences or Usage tab are part of the mod.
+The [command menu](../plugins/rh/hooks/command-menu.js) defines the eight commands. [Dispatch](../plugins/rh/hooks/commands.js) handles `/rh`, `/rh agents [<handle>]`, `/rh usage [<run>]`, `/rh permissions [<harness>]` (and `<request-id> allow-once|deny`), `/rh stop <handle>`, `/rh ask`, `/rh settings` and `/rh help`. Usage is a text reply. A pane is drawn only by the app hosting the session; a terminal-only host gets no pane from a Remote Control viewer.
 
 ## Data on disk
 

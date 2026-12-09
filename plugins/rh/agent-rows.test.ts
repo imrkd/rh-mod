@@ -234,7 +234,7 @@ test('the Agent screen names the Claude account, says what the agent waits for, 
   let lines = activityText({ ...claude, account: 'Work' }, [], null);
   expect(lines).toContain('Claude · Work · opus · Running · 41s');
   expect(lines).toContain('Now  Thinking');
-  expect(lines.slice(-2)).toEqual(['To steer this agent, tell Claude in this chat.', 'Stop']);
+  expect(lines.slice(-2)).toEqual(['Wait for the turn to finish, then follow up, or stop it.', 'Stop']);
   lines = activityText({ ...base, harness: 'Codex', adapter: 'Codex', model: 'gpt-6.2-sol', activity: 'Thinking' }, [], null);
   expect(lines).toContain('Codex · GPT-6.2-Sol · Running · 41s');
   expect(lines.join('\n')).not.toContain(' · Work');
