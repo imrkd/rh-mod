@@ -94,7 +94,7 @@ export type LineFrame = { line: string } | OversizedLine;
 export async function* lineFrames(input: Readable, max = DEFAULT_MAX_LINE_BYTES): AsyncGenerator<LineFrame> {
   const frames: LineFrame[] = [];
   const framer = new LineFramer(max, line => frames.push({ line }), oversized => frames.push(oversized));
-  for await (const chunk of input) {
+  for await (const chunk of input.iterator({ destroyOnReturn: false })) {
     framer.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     yield* frames;
     frames.length = 0;

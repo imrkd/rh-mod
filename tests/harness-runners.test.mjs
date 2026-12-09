@@ -850,3 +850,263 @@ test('CodexTurnUsage baseline recovery handles late prior-turn replay and missin
   });
   assert.deepEqual(invalidLast.turnCompleted('t-2'), { turn_id: 't-2', elapsed_ms: 0 });
 });
+
+test('runClaude disables background tasks, cron and Monitor on headless turns', async (t) => {
+  const { dir, root, claudeDir, writeBin } = await isolatedEnv(t);
+  const seenFile = join(dir, 'claude-launch.json');
+  await writeBin('claude', `
+    import { createInterface } from 'node:readline';
+    import { writeFileSync } from 'node:fs';
+    const sidIndex = process.argv.indexOf('--session-id');
+    const sid = sidIndex >= 0 ? process.argv[sidIndex + 1] : 'test-sid';
+    if (process.argv.includes('--no-session-persistence')) {
+      for await (const line of createInterface({ input: process.stdin })) {
+        const msg = JSON.parse(line);
+        if (msg.request?.subtype === 'initialize') {
+          console.log(JSON.stringify({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: msg.request_id, response: { models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: [] }] } },
+          }));
+          process.exit(0);
+        }
+        if (msg.request?.subtype === 'get_settings') {
+          console.log(JSON.stringify({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
+          }));
+          process.exit(0);
+        }
+      }
+    }
+    const disallowedIdx = process.argv.indexOf('--disallowedTools');
+    writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({
+      disableBg: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS,
+      disableCron: process.env.CLAUDE_CODE_DISABLE_CRON,
+      disallowedTools: disallowedIdx >= 0 ? process.argv[disallowedIdx + 1] : null,
+    }));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.type === 'user') {
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
+        console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: sid, user_message_uuid: msg.uuid, result: 'Done' }));
+        process.exit(0);
+      }
+    }
+  `);
+  const events = stubEvents();
+  const out = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'review' }, events, new AbortController().signal, claudeDir);
+  assert.equal(out.reply, 'Done');
+  const seen = JSON.parse(await readFile(seenFile, 'utf8'));
+  assert.equal(seen.disableBg, '1');
+  assert.equal(seen.disableCron, '1');
+  assert.ok(seen.disallowedTools?.split(',').includes('mcp__rh__*'), 'expected mcp__rh__* disallowed: ' + seen.disallowedTools);
+  assert.ok(seen.disallowedTools?.split(',').includes('Monitor'), 'expected Monitor disallowed: ' + seen.disallowedTools);
+});
+
+test('runClaude and runAntigravity terminate background grandchildren in the harness process group after a turn ends', async (t) => {
+  const { dir, root, claudeDir, writeBin, trackPid } = await isolatedEnv(t);
+  const claudeChildPidFile = trackPid(join(dir, 'claude-bg-child.pid'));
+  const agyChildPidFile = trackPid(join(dir, 'agy-bg-child.pid'));
+  await writeBin('claude', `
+    import { createInterface } from 'node:readline';
+    import { spawn } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    const sidIndex = process.argv.indexOf('--session-id');
+    const sid = sidIndex >= 0 ? process.argv[sidIndex + 1] : 'test-sid';
+    if (process.argv.includes('--no-session-persistence')) {
+      for await (const line of createInterface({ input: process.stdin })) {
+        const msg = JSON.parse(line);
+        if (msg.request?.subtype === 'initialize') {
+          console.log(JSON.stringify({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: msg.request_id, response: { models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: [] }] } },
+          }));
+          process.exit(0);
+        }
+        if (msg.request?.subtype === 'get_settings') {
+          console.log(JSON.stringify({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
+          }));
+          process.exit(0);
+        }
+      }
+    }
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.type === 'user') {
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
+        // Non-detached background child (shares harness process group) that would outlive the turn.
+        const bg = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+        writeFileSync(${JSON.stringify(claudeChildPidFile)}, String(bg.pid));
+        bg.unref();
+        console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: sid, result: 'Claude done' }));
+        process.exit(0);
+      }
+    }
+  `);
+  await writeBin('agy', `
+    import { createInterface } from 'node:readline';
+    import { spawn } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    for await (const line of createInterface({ input: process.stdin })) {
+      JSON.parse(line);
+      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'default' } }));
+      const bg = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+      writeFileSync(${JSON.stringify(agyChildPidFile)}, String(bg.pid));
+      bg.unref();
+      console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-bg', step_type: 'agent_response', step_index: 0, state: 'DONE', text_delta: 'Agy done', usage: { input_tokens: 4, output_tokens: 2 } } }));
+      console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-bg', status: 'SUCCESS', response: 'Agy done', usage: { input_tokens: 4, output_tokens: 2 } } }));
+      process.exit(0);
+    }
+  `);
+  const claudeOut = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, stubEvents(), new AbortController().signal, claudeDir);
+  assert.equal(claudeOut.reply, 'Claude done');
+  const agyOut = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, stubEvents(), new AbortController().signal);
+  assert.equal(agyOut.reply, 'Agy done');
+
+  for (const [label, file] of [['Claude', claudeChildPidFile], ['Antigravity', agyChildPidFile]]) {
+    const pid = Number((await readFile(file, 'utf8')).trim());
+    assert.ok(pid > 1, label + ' background grandchild should have started');
+    let alive = true;
+    for (let i = 0; i < 20 && alive; i++) {
+      try { process.kill(pid, 0); await new Promise((r) => setTimeout(r, 25)); }
+      catch { alive = false; }
+    }
+    assert.equal(alive, false, label + ' background grandchild outlived its turn (pid ' + pid + ')');
+  }
+});
+
+test('resumed runClaude ignores empty unfinished_at_resume bookkeeping result and returns the real follow-up answer', async (t) => {
+  const { dir, root, claudeDir, writeBin } = await isolatedEnv(t);
+  const otherProfile = join(dir, 'claude-other');
+  await mkdir(otherProfile);
+  await writeFile(join(claudeDir, 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'auto' } }));
+  await writeBin('claude', `
+    import { createInterface } from 'node:readline';
+    const resumeIdx = process.argv.indexOf('--resume');
+    const sid = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : 'test-sid';
+    if (process.argv.includes('--no-session-persistence')) {
+      for await (const line of createInterface({ input: process.stdin })) {
+        const msg = JSON.parse(line);
+        if (msg.request?.subtype === 'get_settings') {
+          console.log(JSON.stringify({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
+          }));
+          process.exit(0);
+        }
+      }
+    }
+    // Mirror real Claude Code --resume with orphaned background shells from a previous turn:
+    // d7n() enqueues a shouldQuery:false task-notification that runs BEFORE the stdin user prompt,
+    // emitting system/init, system/task_notification (reason: unfinished_at_resume), and an empty
+    // num_turns:0 result without user_message_uuid.
+    const emitOrphanBookkeeping = () => {
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
+      console.log(JSON.stringify({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'bg-1',
+        status: 'stopped',
+        reason: 'unfinished_at_resume',
+        summary: "Background shell command didn't finish before the previous session ended",
+        session_id: sid,
+      }));
+      console.log(JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        duration_api_ms: 0,
+        num_turns: 0,
+        stop_reason: null,
+        session_id: sid,
+        result: '',
+      }));
+    };
+    let bookkeepingSent = false;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.type === 'control_request' && msg.request?.subtype === 'get_settings') {
+        // Also test when bookkeeping result arrives before promptSent (during get_settings).
+        emitOrphanBookkeeping();
+        bookkeepingSent = true;
+        console.log(JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: msg.request_id, response: { effective: { permissions: { defaultMode: 'default' } } } },
+        }));
+      } else if (msg.type === 'user') {
+        if (!bookkeepingSent) {
+          emitOrphanBookkeeping();
+          bookkeepingSent = true;
+        }
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet', user_message_uuids: msg.uuid ? [msg.uuid] : undefined }));
+        console.log(JSON.stringify({ type: 'assistant', session_id: sid, message: { id: 'm-follow', content: [{ type: 'text', text: 'Follow-up findings' }] } }));
+        console.log(JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          num_turns: 1,
+          stop_reason: 'end_turn',
+          session_id: sid,
+          user_message_uuid: msg.uuid,
+          user_message_uuids: msg.uuid ? [msg.uuid] : undefined,
+          result: 'Follow-up findings',
+          usage: { input_tokens: 20, output_tokens: 10 },
+        }));
+        process.exit(0);
+      }
+    }
+  `);
+  // Case 1: direct follow-up (same profile, promptSent before bookkeeping result)
+  const out1 = await runClaude({ model: 'sonnet', effort: '' }, { root, thread: 'sid-orphan-1', message: 'continue' }, stubEvents(), new AbortController().signal, claudeDir);
+  assert.equal(out1.reply, 'Follow-up findings');
+  assert.deepEqual(out1.usage, { input: 20, cached: null, output: 10 });
+
+  // Case 2: follow-up on another profile with generalAuto enabled (bookkeeping result arrives during get_settings, before promptSent)
+  const out2 = await runClaude({ model: 'sonnet', effort: '' }, { root, thread: 'sid-orphan-2', message: 'continue' }, stubEvents(), new AbortController().signal, otherProfile);
+  assert.equal(out2.reply, 'Follow-up findings');
+});
+
+test('runClaude still rejects an empty result that belongs to the prompt itself', async (t) => {
+  const { root, claudeDir, writeBin } = await isolatedEnv(t);
+  await writeBin('claude', `
+    import { createInterface } from 'node:readline';
+    const resumeIdx = process.argv.indexOf('--resume');
+    const sid = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : 'test-sid';
+    if (process.argv.includes('--no-session-persistence')) {
+      for await (const line of createInterface({ input: process.stdin })) {
+        const msg = JSON.parse(line);
+        if (msg.request?.subtype === 'get_settings') {
+          console.log(JSON.stringify({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
+          }));
+          process.exit(0);
+        }
+      }
+    }
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.type === 'user') {
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
+        console.log(JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          num_turns: 0,
+          stop_reason: null,
+          session_id: sid,
+          user_message_uuid: msg.uuid,
+          user_message_uuids: msg.uuid ? [msg.uuid] : undefined,
+          result: '',
+        }));
+        process.exit(0);
+      }
+    }
+  `);
+  await assert.rejects(
+    runClaude({ model: 'sonnet', effort: '' }, { root, thread: 'sid-empty-own', message: 'continue' }, stubEvents(), new AbortController().signal, claudeDir),
+    /Claude did not confirm a session and answer\./,
+  );
+});

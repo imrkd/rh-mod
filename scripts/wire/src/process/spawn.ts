@@ -86,13 +86,24 @@ function harnessEnv(
   return childEnv(env);
 }
 
+const groupLeaders = new WeakSet<ChildProcess>();
+const stoppedGroups = new WeakSet<ChildProcess>();
+
 export function spawnHarness(
   harness: string,
   bin: string,
   args: string[],
-  opts: { cwd: string; env?: Record<string, string | undefined>; stdio: StdioOptions },
+  opts: { cwd: string; env?: Record<string, string | undefined>; stdio: StdioOptions; detached?: boolean },
 ): ChildProcess {
-  return spawn(bin, args, { cwd: opts.cwd, env: harnessEnv(harness, opts.env), stdio: opts.stdio });
+  const detached = opts.detached ?? process.platform !== 'win32';
+  const child = spawn(bin, args, {
+    cwd: opts.cwd,
+    env: harnessEnv(harness, opts.env),
+    stdio: opts.stdio,
+    detached,
+  });
+  if (detached && child.pid !== undefined) groupLeaders.add(child);
+  return child;
 }
 
 /** How long a harness gets to exit after SIGTERM before it is killed. */
@@ -100,24 +111,93 @@ const STOP_GRACE_MS = 5000;
 /** How long the exit is awaited after SIGKILL before the process is reported still running. */
 const KILL_CONFIRM_MS = 2000;
 
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function signalGroup(pid: number, sig: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    /* ESRCH once the entire process group has exited. */
+  }
+}
+
+function waitGroupGone(pid: number, ms: number): Promise<boolean> {
+  if (!groupAlive(pid)) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const deadline = Date.now() + ms;
+    const poll = setInterval(() => {
+      if (!groupAlive(pid)) {
+        clearInterval(poll);
+        resolve(true);
+      } else if (Date.now() >= deadline) {
+        clearInterval(poll);
+        resolve(false);
+      }
+    }, 25);
+  });
+}
+
+async function drainGroup(child: ChildProcess, graceMs: number, confirmMs: number, alreadyTermed: boolean): Promise<void> {
+  const pid = child.pid;
+  if (pid === undefined || pid <= 1 || stoppedGroups.has(child)) return;
+  stoppedGroups.add(child);
+  if (!groupAlive(pid)) return;
+  if (!alreadyTermed) signalGroup(pid, 'SIGTERM');
+  if (await waitGroupGone(pid, alreadyTermed ? Math.min(graceMs, 400) : graceMs)) return;
+  signalGroup(pid, 'SIGKILL');
+  await waitGroupGone(pid, confirmMs);
+}
+
 /**
  * The one way a started harness is stopped: SIGTERM, up to `graceMs` for it to exit, then SIGKILL and
- * up to `confirmMs` for the exit to be seen. Signals go only through the child handle, which sends
- * nothing once its own process has exited, so a reused process id is never signalled. The result is
- * what was observed; nothing is claimed that was not seen.
+ * up to `confirmMs` for the exit to be seen. When the child was spawned as a POSIX process group leader
+ * (all `spawnHarness` children on POSIX, or callers passing `{ processGroup: true }`), signals target the
+ * whole process group `-pid` and any surviving grandchildren in that group are drained even if the leader
+ * already exited. Non-group children are signalled only through the child handle.
  */
-export async function stopChild(child: ChildProcess, graceMs = STOP_GRACE_MS, confirmMs = KILL_CONFIRM_MS): Promise<StopResult> {
+export async function stopChild(
+  child: ChildProcess,
+  graceMs = STOP_GRACE_MS,
+  confirmMs = KILL_CONFIRM_MS,
+  opts?: { processGroup?: boolean },
+): Promise<StopResult> {
   const pid = child.pid !== undefined ? { pid: child.pid } : {};
+  const useGroup = process.platform !== 'win32' && child.pid !== undefined && child.pid > 1 &&
+    (opts?.processGroup ?? groupLeaders.has(child));
   const exited = () => child.exitCode !== null || child.signalCode !== null;
-  if (exited()) return { kind: 'already-exited', ...pid };
+  if (exited()) {
+    if (useGroup) await drainGroup(child, graceMs, confirmMs, false);
+    return { kind: 'already-exited', ...pid };
+  }
   const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   const within = (ms: number) => new Promise<boolean>((resolve) => {
     const t = setTimeout(() => resolve(exited()), ms);
     void gone.then(() => { clearTimeout(t); resolve(true); });
   });
-  child.kill('SIGTERM');
-  if (await within(graceMs)) return { kind: 'stopped', ...pid };
+  if (useGroup) signalGroup(child.pid!, 'SIGTERM');
+  else child.kill('SIGTERM');
+  if (await within(graceMs)) {
+    if (useGroup) await drainGroup(child, graceMs, confirmMs, true);
+    return { kind: 'stopped', ...pid };
+  }
+  if (useGroup) signalGroup(child.pid!, 'SIGKILL');
   child.kill('SIGKILL');
-  if (await within(confirmMs)) return { kind: 'killed', afterMs: graceMs, ...pid };
+  if (await within(confirmMs)) {
+    if (useGroup) {
+      stoppedGroups.add(child);
+      if (groupAlive(child.pid!)) {
+        signalGroup(child.pid!, 'SIGKILL');
+        await waitGroupGone(child.pid!, confirmMs);
+      }
+    }
+    return { kind: 'killed', afterMs: graceMs, ...pid };
+  }
   return { kind: 'still-running', ...pid };
 }
