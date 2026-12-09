@@ -156,15 +156,10 @@ async function runTurn(ctx, row, origin) {
         created = true;
       }
     }, { waitMs: 40000 });
-    // A worktree is prepared once, in the runner, where an install can take minutes without
-    // holding a gateway request. The time is not counted against the agent's turn. A
-    // preparation that was stopped is not recorded, so the next turn there prepares again.
+    // A worktree is prepared once, in the runner, before the first turn starts there.
+    // A preparation that was stopped is not recorded, so the next turn there prepares again.
     if (space && !space.preparation) {
-      const prepared = await prepareWorkspace(space, {
-        activity: events.activity,
-        signal: ctl.signal,
-        settingsRoot: root,
-      });
+      const prepared = await prepareWorkspace(space, { settingsRoot: root });
       if (!ctl.signal.aborted) {
         space = { ...space, preparation: { turn: row.id, ...prepared } };
         setWorktreePreparation(db, row.agentId, space.preparation);

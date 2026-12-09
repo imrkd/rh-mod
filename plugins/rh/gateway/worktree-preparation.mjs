@@ -1,14 +1,14 @@
-// Make a new worktree runnable with no project configuration: link the directories the
-// developer listed in Claude Code's worktree.symlinkDirectories setting, copy what
-// .worktreeinclude lists (matching Claude Code's native lSc rule), then install from the lockfile.
+// Prepare a new worktree: link the directories the developer listed in Claude Code's
+// worktree.symlinkDirectories setting, and copy what .worktreeinclude lists (matching
+// Claude Code's native lSc rule). Dependencies are never installed automatically.
 // Nothing here stops the agent from starting. Each failure becomes a line of the note
 // the agent and Claude receive.
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, chmod, copyFile, lstat, mkdir, readFile, realpath, rm, stat, symlink, utimes } from 'node:fs/promises';
+import { access, chmod, copyFile, lstat, mkdir, readFile, realpath, stat, symlink, utimes } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { git, gitEnv, gitOptions } from './git-snapshots.mjs';
+import { dirname, isAbsolute, join, sep } from 'node:path';
+import { gitEnv, gitOptions } from './git-snapshots.mjs';
 import { linkedDirectories, noteLinkedDirectory, resetLinkedDirectories } from './worktrees.mjs';
 
 // One published budget exists for this copy: Orca stops at 50,000 entries or 2 GiB.
@@ -17,30 +17,8 @@ import { linkedDirectories, noteLinkedDirectory, resetLinkedDirectories } from '
 const copyLimits = { files: 50_000, bytes: 2 * 1024 ** 3 };
 // Paths examined before the copy starts. A pattern that matches more is cut off here.
 const candidateLimit = 4 * copyLimits.files;
-// A cold-cache install of a large workspace takes minutes. Ten bounds a registry
-// connection that hangs without cutting off an install that is making progress.
-const installTimeoutMs = 10 * 60 * 1000;
 
-const lockfiles = [
-  ['pnpm-lock.yaml', 'pnpm'],
-  ['package-lock.json', 'npm'],
-  ['npm-shrinkwrap.json', 'npm'],
-  ['yarn.lock', 'yarn'],
-  ['bun.lock', 'bun'],
-  ['bun.lockb', 'bun'],
-];
-const frozenInstall = {
-  pnpm: ['pnpm', 'install', '--frozen-lockfile'],
-  npm: ['npm', 'ci'],
-  yarn: ['yarn', 'install', '--frozen-lockfile'],
-  'yarn-berry': ['yarn', 'install', '--immutable'],
-  bun: ['bun', 'install', '--frozen-lockfile'],
-  uv: ['uv', 'sync', '--frozen'],
-};
-
-const exists = (path) => lstat(path).then((info) => info.isFile(), () => false);
 const count = (n, noun, plural = noun + 's') => n.toLocaleString('en-US') + ' ' + (n === 1 ? noun : plural);
-const shellQuote = (text) => /^[\w@%+=:,./-]+$/.test(text) ? text : "'" + text.replaceAll("'", "'\\''") + "'";
 
 // Git's NUL-separated output, read as it arrives and cut off after `limit` paths.
 function gitPaths(cwd, args, { input, limit = Infinity } = {}) {
@@ -106,8 +84,8 @@ async function copyFiles(space, paths, tally, copied) {
   }));
 }
 
-// Dependencies are installed, never copied: a virtualenv holds absolute paths, and
-// node_modules is what the install produces.
+// Dependencies are never copied: a virtualenv holds absolute paths, and node_modules
+// should be installed by the agent or shared via worktree.symlinkDirectories.
 async function dependencyPath(repo, path, virtualenvs) {
   const parts = path.split('/');
   if (parts.includes('node_modules')) return true;
@@ -257,111 +235,12 @@ async function copyIgnoredFiles(space, result) {
   result.failed = tally.failed;
 }
 
-// Which install a folder calls for. A folder with conflicting evidence gets none.
-async function installPlan(folder) {
-  const found = [];
-  for (const [file, manager] of lockfiles) if (await exists(join(folder, file))) found.push({ file, manager });
-  const plans = [];
-  const declared = String(await readFile(join(folder, 'package.json'), 'utf8')
-    .then((text) => JSON.parse(text).packageManager, () => '') || '').match(/^([a-z]+)@(\d+)/);
-  let managers = [...new Set(found.map((lock) => lock.manager))];
-  // With lockfiles for several package managers, the one package.json names decides.
-  if (managers.length > 1 && declared && managers.includes(declared[1])) {
-    found.splice(0, found.length, ...found.filter((lock) => lock.manager === declared[1]));
-    managers = [declared[1]];
-  }
-  if (managers.length > 1)
-    plans.push({ skipped: found.map((lock) => lock.file).join(' and ') + ' are both present, so the package manager is unclear' });
-  else if (managers.length) {
-    if (declared && declared[1] !== managers[0])
-      plans.push({ skipped: 'package.json names ' + declared[1] + ' as its package manager, but the lockfile is ' + found[0].file });
-    else {
-      const berry = managers[0] === 'yarn' &&
-        (Number(declared?.[2]) >= 2 || (await exists(join(folder, '.yarnrc.yml'))));
-      plans.push({ argv: frozenInstall[berry ? 'yarn-berry' : managers[0]], lockfile: found[0].file, into: 'node_modules', target: 'node_modules' });
-    }
-  }
-  if (await exists(join(folder, 'uv.lock'))) plans.push({ argv: frozenInstall.uv, lockfile: 'uv.lock', target: '.venv' });
-  return plans;
-}
-
-// The install runs as the developer would run it: their environment, package cache and
-// registry credentials, and no sandbox. Its scripts run with the developer's permissions,
-// as they would when the agent ran the same command.
-function runInstall(argv, cwd, signal, timeoutMs) {
-  return new Promise((done) => {
-    const started = Date.now();
-    let child, output = '', ending = '', finished = false;
-    const finish = (outcome) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', stop);
-      done({ ...outcome, seconds: Math.round((Date.now() - started) / 1000) });
-    };
-    const end = (why) => {
-      ending ||= why;
-      // The package manager's own children end with it.
-      for (const [sig, wait] of [['SIGTERM', 0], ['SIGKILL', 2000]])
-        setTimeout(() => { try { process.kill(-child.pid, sig); } catch { /* Process group already exited (ESRCH). */ } }, wait).unref();
-    };
-    const stop = () => end('stopped');
-    const timer = setTimeout(() => end('timeout'), timeoutMs);
-    try {
-      child = spawn(argv[0], argv.slice(1), { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    } catch (error) {
-      return finish({ state: 'failed', detail: error.message });
-    }
-    for (const stream of [child.stdout, child.stderr])
-      stream.on('data', (text) => { output = (output + text).slice(-4000); });
-    child.once('error', (error) => finish(error.code === 'ENOENT'
-      ? { state: 'missing' } : { state: 'failed', detail: error.message }));
-    child.once('close', (code, sig) => {
-      if (ending) return finish({ state: ending });
-      if (code === 0) return finish({ state: 'done' });
-      const last = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split('\n').map((line) => line.trim()).filter(Boolean).at(-1) || '';
-      finish({ state: 'failed', detail: (code === null ? sig : 'exit ' + code) + (last ? ': ' + last.slice(0, 240) : '') });
-    });
-    if (signal?.aborted) stop();
-    else signal?.addEventListener('abort', stop, { once: true });
-  });
-}
-
-async function installDependencies(space, result, { activity, signal, timeoutMs }) {
-  const folders = [space.worktree, ...(space.cwd !== space.worktree ? [space.cwd] : [])];
-  for (const folder of folders) {
-    const where = relative(space.worktree, folder) || 'the worktree root';
-    for (const plan of await installPlan(folder)) {
-      const command = plan.argv?.join(' ');
-      const rerun = command && 'cd ' + shellQuote(folder) + ' && ' + command;
-      if (plan.skipped) {
-        result.installs.push({ where, state: 'unclear', detail: plan.skipped });
-        continue;
-      }
-      // An install through a link would rewrite the developer's own dependencies.
-      if (await lstat(join(folder, plan.target)).then((info) => info.isSymbolicLink(), () => false)) {
-        result.installs.push({ where, command, rerun, state: 'linked', detail: plan.target });
-        continue;
-      }
-      // An install Git would record would arrive in the agent's edits.
-      if (plan.into && !(await git(folder, ['check-ignore', '-q', plan.into + '/']).then(() => true, () => false))) {
-        result.installs.push({ where, command, rerun, state: 'unignored', detail: plan.into });
-        continue;
-      }
-      if (signal?.aborted) return;
-      activity?.('Installing dependencies');
-      result.installs.push({ where, command, rerun, lockfile: plan.lockfile,
-        ...(await runInstall(plan.argv, folder, signal, timeoutMs)) });
-    }
-  }
-}
-
 function list(paths) {
   return paths.slice(0, 6).join(', ') + (paths.length > 6 ? ' and ' + (paths.length - 6) + ' more' : '');
 }
 
 // The few lines an agent reads above its first assignment in the worktree, and Claude
-// reads in the result. Empty when nothing was needed. File names and counts only.
+// reads in the result. Empty when nothing was linked or copied. File names and counts only.
 function preparationNote(result) {
   const lines = [];
   if (result.linked?.length)
@@ -379,7 +258,7 @@ function preparationNote(result) {
     lines.push('Left out ' + (result.cut ? 'part of what .worktreeinclude matches' : count(result.overLimit, 'file') + ' matched by .worktreeinclude') +
       ': the copy stops at ' + copyLimits.files.toLocaleString('en-US') + ' files or ' + copyLimits.bytes / 1024 ** 3 + ' GiB.');
   if (result.dependencyFiles)
-    lines.push('Left out ' + count(result.dependencyFiles, 'file') + ' under node_modules or a Python virtual environment. Dependencies are installed, never copied.');
+    lines.push('Left out ' + count(result.dependencyFiles, 'file') + ' under node_modules or a Python virtual environment. Dependencies are not copied.');
   if (result.links?.length)
     lines.push('Left out ' + count(result.links.length, 'symbolic link') + ': ' + list(result.links) + '.');
   if (result.exposed)
@@ -387,37 +266,13 @@ function preparationNote(result) {
   if (result.failed?.length)
     lines.push(count(result.failed.length, 'file') + ' could not be copied. First: ' + result.failed[0] + '.');
   if (result.copyError) lines.push('Ignored files were not copied: ' + result.copyError);
-  for (const install of result.installs) {
-    const run = '“' + install.command + '”', at = ' in ' + install.where;
-    const yourself = ' To install them, run: ' + install.rerun;
-    if (install.state === 'done')
-      lines.push('Ran ' + run + at + ' (' + install.seconds + ' s). Dependencies are installed.');
-    else if (install.state === 'failed')
-      lines.push(run + ' failed' + at + ' (' + install.detail + '). Dependencies are not installed.' + yourself);
-    else if (install.state === 'timeout')
-      lines.push(run + at + ' was ended after ' + Math.round(install.seconds / 60) + ' minutes. Dependencies may be incomplete.' + yourself);
-    else if (install.state === 'stopped')
-      lines.push(run + at + ' was interrupted. Dependencies may be incomplete.' + yourself);
-    else if (install.state === 'missing')
-      lines.push('Dependencies are not installed' + at + ': ' + install.lockfile + ' needs ' + install.command.split(' ')[0] +
-        ', which is not installed on this machine. Once it is, run: ' + install.rerun);
-    else if (install.state === 'linked')
-      lines.push(run + ' was not run' + at + ': ' + install.detail + ' is linked from the developer’s checkout, and an install would change the developer’s own copy.');
-    else if (install.state === 'unignored')
-      lines.push('Dependencies are not installed' + at + ': Git does not ignore ' + install.detail +
-        ' here, so an install would be recorded as your edits.');
-    else
-      lines.push('Dependencies are not installed' + at + ': ' + install.detail + '.');
-  }
-  if (result.installs.some((install) => install.state === 'done'))
-    lines.push('The project’s build script was not run. Run it yourself if the task needs built output.');
   return lines.length ? ['This worktree was prepared before your assignment:', ...lines.map((line) => '- ' + line)].join('\n') : '';
 }
 
 // Returns what was done. Never throws: an agent starts whatever happened here.
 // settingsRoot is the folder Claude Code was started in, where it reads the project's settings.
-export async function prepareWorkspace(space, { activity, signal, timeoutMs = installTimeoutMs, settingsRoot = space.repo } = {}) {
-  const result = { linked: [], notLinked: [], includedFiles: [], dependencyFiles: 0, installs: [] };
+export async function prepareWorkspace(space, { settingsRoot = space.repo } = {}) {
+  const result = { linked: [], notLinked: [], includedFiles: [], dependencyFiles: 0 };
   try {
     await linkDirectories(space, settingsRoot, result);
   } catch (error) {
@@ -428,16 +283,10 @@ export async function prepareWorkspace(space, { activity, signal, timeoutMs = in
   } catch (error) {
     result.copyError = error.message;
   }
-  try {
-    await installDependencies(space, result, { activity, signal, timeoutMs });
-  } catch (error) {
-    result.installs.push({ where: 'the worktree', state: 'unclear', detail: 'the lockfile could not be read (' + error.message + ')' });
-  }
   return {
     note: preparationNote(result),
     linked: result.linked.length,
     ...(result.linked.length ? { linkedPaths: result.linked } : {}),
     includedFiles: result.includedFiles.length,
-    installs: result.installs.map(({ where, command, state, seconds }) => ({ where, command, state, seconds })),
   };
 }
