@@ -68,8 +68,10 @@ export function createAcpUsage(events) {
     },
     turnUsage(u) {
       if (!u) return null;
+      // ACP reports cache writes apart from input; count them as input, as Claude's usage does.
+      const input = number(u.inputTokens);
       const reported = {
-        input: number(u.inputTokens),
+        input: input === null ? null : input + (number(u.cachedWriteTokens) ?? 0),
         cached: number(u.cachedReadTokens),
         output: number(u.outputTokens),
       };

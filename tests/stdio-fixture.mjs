@@ -511,7 +511,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({
       stopReason: 'end_turn',
       ...(harness === 'OpenCode'
-        ? { usage: { inputTokens: 140, cachedReadTokens: 40, outputTokens: 25 } }
+        ? { usage: { inputTokens: 110, cachedWriteTokens: 30, cachedReadTokens: 40, outputTokens: 25 } }
         : {}),
     });
   }
