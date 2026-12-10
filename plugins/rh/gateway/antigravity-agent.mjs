@@ -13,6 +13,7 @@ import { openAntigravityApprovalHook } from './antigravity-approval-hook.mjs';
 import { antigravitySteering } from './antigravity-steering.mjs';
 import { canVerifyAntigravityWorkspaceTrust, antigravityProjectSettings } from './native-workspace.mjs';
 import { beforePrompt, HarnessSetupTimeout, nativeStartupMs } from './harness-deadline.mjs';
+import { resolvePermissionResult } from './agent-permissions.mjs';
 
 // PreToolUse runs before the native decision. Only project an Ask when the
 // native request-review default is unambiguous. Anything configured or
@@ -361,7 +362,7 @@ export async function runAntigravity(route, request, events, signal) {
       else if (mode === 'default') {
         const description = permissionDescription(call);
         if (description && description.length <= 6000) {
-          const approved = await events.permission(description, pending);
+          const approved = resolvePermissionResult(await events.permission(description, pending)).allowed;
           pending.throwIfAborted();
           decision = approved ? 'auto_approve' : 'deny';
           if (!approved) state.declined = description;
@@ -411,7 +412,8 @@ export async function runAntigravity(route, request, events, signal) {
       }
       if (reply) events.record?.('partial-answer', String(asks[0].step), result.response);
       for (const {action, description} of asks) {
-        if (!await events.permission(description)) throw Error('Permission denied for ' + description + '.');
+        if (!resolvePermissionResult(await events.permission(description)).allowed)
+          throw Error('Permission denied for ' + description + '.');
         retry.push(action);
       }
       completed.push(...state.completed.filter(call => !repeatableReads.has(call.name)));

@@ -10,7 +10,12 @@ import { skillReadName } from './observations.mjs';
 import { claudeStep, status } from '../activity-labels.js';
 import { claudeResult } from './agent-steps.mjs';
 import { jsonPrefix, lineFrames, StreamMapper, stopChild } from './wire.mjs';
-import { describePermission } from './agent-permissions.mjs';
+import {
+  claudePermissionChoices,
+  describePermission,
+  publicPermissionChoices,
+  resolvePermissionResult,
+} from './agent-permissions.mjs';
 import { UnknownOutcome } from './turn-lifecycle.mjs';
 import { lostResult, recordOversized } from './oversized-output.mjs';
 import { beforePrompt, HarnessSetupTimeout, nativeStartupMs } from './harness-deadline.mjs';
@@ -262,13 +267,14 @@ export async function runClaude(route, request, events, signal, dir) {
         permissions.get(item.request_id)?.abort();
         continue;
       }
-      // Private Claude Code stream-JSON coupling: relies on `can_use_tool` carrying `tool_name`, `input`, and `blocked_path`.
+      // Private Claude Code stream-JSON coupling: relies on `can_use_tool` carrying `tool_name`, `input`, `blocked_path`, and `permission_suggestions`.
       if (item.type === 'control_request' && item.request?.subtype === 'can_use_tool') {
         const q = item.request;
         const id = item.request_id;
         if (!id || permissions.has(id)) continue;
         const request = new AbortController();
         permissions.set(id, request);
+        const nativeChoices = claudePermissionChoices(q.permission_suggestions, q.input);
         const spec = describePermission('can_use_tool', {
           toolCall: {
             title: q.tool_name,
@@ -276,20 +282,24 @@ export async function runClaude(route, request, events, signal, dir) {
             rawInput: q.input || {},
             locations: q.blocked_path ? [{ path: q.blocked_path }] : [],
           },
-        });
+        }, { decisionReason: q.decision_reason });
         // Keep consuming stdout: Claude can cancel a request, end the turn or
         // disconnect while its owner is away from the permission dialog.
-        void events.permission(spec, request.signal)
-          .then((allowed) => {
+        void events.permission(spec, request.signal, publicPermissionChoices(nativeChoices))
+          .then((result) => {
             if (signal.aborted || request.signal.aborted) return;
+            const answer = resolvePermissionResult(result);
+            const picked = answer.choice ? nativeChoices.find((choice) => choice.id === answer.choice) : null;
             send({
               type: 'control_response',
               response: {
                 subtype: 'success',
                 request_id: id,
-                response: allowed
-                  ? { behavior: 'allow', updatedInput: q.input || {} }
-                  : { behavior: 'deny', message: 'The person denied this action.' },
+                response: picked
+                  ? picked.reply
+                  : answer.allowed
+                    ? { behavior: 'allow', updatedInput: q.input || {} }
+                    : { behavior: 'deny', message: 'The person denied this action.' },
               },
             });
           })

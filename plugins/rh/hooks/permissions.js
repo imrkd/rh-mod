@@ -2,16 +2,28 @@ import { canonicalHarnessName, harnessDisplayName } from '../models.js';
 import { gateway } from './gateway.js';
 
 const ACTION_LIMIT = 6000;
-const decisions = new Map([
-  ['Allow once', 'allow'],
-  ['Allow for this assignment', 'allow-assignment'],
-  ['Always allow for this project', 'approve-all'],
-  ['Deny', 'deny'],
-]);
-const restrictedDecisions = new Map([
-  ['Deny', 'deny'],
-  ['Allow once', 'allow'],
-]);
+
+export function permissionChoices(permission) {
+  const native = Array.isArray(permission?.choices)
+    ? permission.choices.filter((c) => typeof c?.id === 'string' && typeof c?.label === 'string')
+    : [];
+  if (isActionHidden(permission?.description)) {
+    const safeNative = native.filter((c) => c.shortRule);
+    return [
+      { label: 'Deny', decision: 'deny' },
+      { label: 'Allow once', decision: 'allow' },
+      ...safeNative.map((c) => ({ label: c.label, decision: c.id })),
+    ];
+  }
+  const hasSessionReplacement = native.some((c) => c.replacesAssignment);
+  return [
+    { label: 'Allow once', decision: 'allow' },
+    ...native.map((c) => ({ label: c.label, decision: c.id })),
+    ...(hasSessionReplacement ? [] : [{ label: 'Allow for this assignment', decision: 'allow-assignment' }]),
+    { label: 'Always allow for this project', decision: 'approve-all' },
+    { label: 'Deny', decision: 'deny' },
+  ];
+}
 
 const automaticDialogs = new Map();
 const activeDialogs = new Set();
@@ -72,31 +84,65 @@ export function permissionPrompt(permission) {
   const hidden = isActionHidden(permission.description);
   const action = shownAction(permission.description);
   const where = permission.project ? ' in `' + permission.project + '`' : '';
+  const hasShortRule = hidden && Array.isArray(permission?.choices) && permission.choices.some((c) => c?.shortRule);
   const notice = hidden
     ? '\nPart of this action is hidden because it exceeds ' + ACTION_LIMIT.toLocaleString('en-US') +
-      ' characters. Standing approvals are not offered while part of the action is hidden.'
+      ' characters. ' + (hasShortRule
+        ? 'Broad standing approvals are not offered while part of the action is hidden.'
+        : 'Standing approvals are not offered while part of the action is hidden.')
     : '';
   return who + ' wants to run `' + action + '`' + where + notice;
 }
 
-async function requestChoice($, session, requestId, permission) {
-  const allowed = isActionHidden(permission.description) ? restrictedDecisions : decisions;
-  const answer = await askChoice($,
-    permissionPrompt(permission),
-    { header: 'Permission', options: [...allowed.keys()] },
-  );
-  if ((await $.session.id()) !== session) return {status:'chat_changed'};
-  const decision = allowed.get(answer);
-  if (!decision) {
-    $.ui.toast('No choice recorded. Ask Claude to show waiting requests.');
-    return {status:'unanswered'};
+async function chooseDecision($, session, prompt, items) {
+  if (items.length <= 4) {
+    const answer = await askChoice($, prompt, { header: 'Permission', options: items.map((c) => c.label) });
+    if ((await $.session.id()) !== session) return { status: 'chat_changed' };
+    return { status: 'picked', item: items.find((c) => c.label === answer) };
   }
-  const result = await gateway($, 'permission-answer', {session, id:permission.id, requestId, decision});
+  // Claude's native question dialog accepts at most four choices. Keep the one-time
+  // and deny choices on the first page alongside the top native option.
+  const truncated = items[0].decision === 'deny';
+  const firstPage = truncated
+    ? [items[0], items[1], items[2], { label: 'More choices', more: true }]
+    : [items[0], items[1], { label: 'More choices', more: true }, items.at(-1)];
+  const overflow = truncated ? items.slice(3) : items.slice(2, -1);
+  let page = 0;
+  for (;;) {
+    let shown;
+    if (page === 0) {
+      shown = firstPage;
+    } else {
+      const start = (page - 1) * 2;
+      const more = overflow.length - start > 3;
+      const slice = overflow.slice(start, start + (more ? 2 : 3));
+      shown = [...slice, ...(more ? [{ label: 'More choices', more: true }] : []), { label: 'Back', back: true }];
+    }
+    const answer = await askChoice($, prompt, { header: 'Permission', options: shown.map((c) => c.label) });
+    if ((await $.session.id()) !== session) return { status: 'chat_changed' };
+    const picked = shown.find((c) => c.label === answer);
+    if (!picked) return { status: 'picked', item: undefined };
+    if (picked.more) { page++; continue; }
+    if (picked.back) { page--; continue; }
+    return { status: 'picked', item: picked };
+  }
+}
+
+async function requestChoice($, session, requestId, permission) {
+  const items = permissionChoices(permission);
+  const outcome = await chooseDecision($, session, permissionPrompt(permission), items);
+  if (outcome.status === 'chat_changed') return { status: 'chat_changed' };
+  const picked = outcome.item;
+  if (!picked) {
+    $.ui.toast('No choice recorded. Ask Claude to show waiting requests.');
+    return { status: 'unanswered' };
+  }
+  const result = await gateway($, 'permission-answer', { session, id: permission.id, requestId, decision: picked.decision });
   if (!result.applied) {
     $.ui.toast('This agent request has already closed.');
-    return {status:'closed'};
+    return { status: 'closed' };
   }
-  return {status:'applied', choice:answer};
+  return { status: 'applied', choice: picked.label };
 }
 
 async function chooseEntry($, session, entries) {

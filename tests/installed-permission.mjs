@@ -57,15 +57,25 @@ function chatScreen(terminal) {
   const choose = async (label) => {
     // Claude binds the menu's keyboard handler just after painting its first frame.
     await pump(400);
-    const shown = await display();
-    const match = shown.match(new RegExp('(\\d+)\\. ' + escapeRegExp(label) + '[ \\t]*(?:│|$)', 'm'));
-    assert.ok(match, `Missing choice ${inspect(label)}:\n${shown}`);
-    for (let step = 1; step < Number(match[1]); step++) {
-      terminal.write('\x1b[B');
-      await pump(120);
+    const find = (text, target) => text.match(new RegExp('(\\d+)\\. ' + escapeRegExp(target) + '[ \\t]*(?:│|$)', 'm'));
+    const pick = async (text, target) => {
+      const match = find(text, target);
+      assert.ok(match, `Missing choice ${inspect(target)}:\n${text}`);
+      for (let step = 1; step < Number(match[1]); step++) {
+        terminal.write('\x1b[B');
+        await pump(120);
+      }
+      terminal.write('\r');
+      await pump(300);
+    };
+    let shown = await display();
+    if (!find(shown, label) && find(shown, 'More choices')) {
+      await pick(shown, 'More choices');
+      await until(`choice ${label}`, async () => Boolean(find(await display(), label)));
+      await pump(400);
+      shown = await display();
     }
-    terminal.write('\r');
-    await pump(300);
+    await pick(shown, label);
   };
 
   const click = async (target, offset = 0) => {
@@ -245,7 +255,12 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
       const existing = new Set((await call('list')).map((agent) => agent.id));
       await ui.say(assign);
       const accepted = new Set();
-      const showsChoices = (shown) => CHOICES.every((choice) => shown.includes(choice));
+      const showsChoices = (shown) => {
+        if (!shown.includes('Allow once') || !shown.includes('Deny')) return false;
+        if (harness === 'OpenCode') return shown.includes('OpenCode: always allow this') && shown.includes('More choices');
+        if (harness === 'Codex') return shown.includes('Allow for this Codex session') || shown.includes('More choices');
+        return CHOICES.every((choice) => shown.includes(choice));
+      };
 
       // The requests still to be answered and the assignment's agent, once it exists.
       const state = async () => {
@@ -293,7 +308,7 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
         if (reopen && index === 0) {
           await ui.pump(400);
           ui.write('\x1b');
-          await ui.until('dismissed permission', async () => !(await ui.display()).includes('Allow for this assignment'));
+          await ui.until('dismissed permission', async () => !(await ui.display()).includes('Allow once'));
           const stillPending = await onlyRequest();
           assert.equal(stillPending.id, request.id, inspect([request, stillPending]));
           await ui.say('Reopen the permission for agent ' + request.agentId.slice(0, 8) + '.');
@@ -514,8 +529,8 @@ async function main() {
       } finally {
         for (const agent of await command(repo, env, 'list', {}))
           if (['queued', 'running', 'stopping'].includes(agent.state)) {
-            await command(repo, env, 'stop', { agentId: agent.id });
-            await command(repo, env, 'status', { agentId: agent.id, waitMs: 4000 });
+            await command(repo, env, 'stop', { agentId: agent.id }).catch(() => {});
+            await command(repo, env, 'status', { agentId: agent.id, waitMs: 4000 }).catch(() => {});
           }
       }
     });

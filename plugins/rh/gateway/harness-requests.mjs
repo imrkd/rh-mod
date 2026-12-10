@@ -1,8 +1,29 @@
-import { describePermission } from './agent-permissions.mjs';
+import {
+  acpPermissionChoices,
+  codexCommandChoices,
+  codexFileChangeChoices,
+  codexPermissionsChoices,
+  describePermission,
+  publicPermissionChoices,
+  resolvePermissionResult,
+} from './agent-permissions.mjs';
 
 // Handle inbound permission and question requests from Codex app-server and ACP
 // harnesses, tracking pending prompts so tool completions or model resumes cancel them.
-export function createHarnessRequests({ conn, codex, events, signal, turnEnded, isActive, isClosed, getSession, getTurn }) {
+export function createHarnessRequests({
+  conn,
+  codex,
+  adapter = '',
+  events,
+  signal,
+  turnEnded,
+  isActive,
+  isClosed,
+  getSession,
+  getTurn,
+  getAutoReview,
+  isStrictAutoReview,
+}) {
   const pendingRequests = new Map();
   let permissionOutcome = '';
 
@@ -81,12 +102,31 @@ export function createHarnessRequests({ conn, codex, events, signal, turnEnded, 
         throw Error('The harness did not offer a one-time approval for this action.');
       if (execution && p.availableDecisions?.length && !p.availableDecisions.includes('accept'))
         throw Error('Codex did not offer a one-time approval for this action.');
-      const description = describePermission(r.method, p);
-      // Waiting is shown from the pending request. A decision does not replace the current step.
-      const approved = await events.permission(description, reqSignal);
-      if (isClosed() || signal.aborted || reqSignal.aborted) return;
-      permissionOutcome = approved ? '' : 'Permission denied for ' + description;
+      const strictAutoReview = Boolean(codex && isStrictAutoReview?.());
+      const autoReview = codex ? getAutoReview?.(p.itemId) : undefined;
+      let nativeChoices = [], denyDecision = 'decline';
       if (acp) {
+        nativeChoices = acpPermissionChoices(p.options, adapter);
+      } else if (scoped) {
+        nativeChoices = codexPermissionsChoices(p, strictAutoReview);
+      } else if (r.method === 'item/fileChange/requestApproval') {
+        nativeChoices = codexFileChangeChoices();
+      } else {
+        ({ choices: nativeChoices, denyDecision } = codexCommandChoices(p));
+      }
+      const description = describePermission(r.method, p, { autoReview, strictAutoReview });
+      // Waiting is shown from the pending request. A decision does not replace the current step.
+      const answer = resolvePermissionResult(
+        await events.permission(description, reqSignal, publicPermissionChoices(nativeChoices)),
+      );
+      if (isClosed() || signal.aborted || reqSignal.aborted) return;
+      const picked = answer.choice ? nativeChoices.find((choice) => choice.id === answer.choice) : null;
+      const approved = picked ? !picked.denies : answer.allowed;
+      permissionOutcome = approved ? '' : 'Permission denied for ' + description;
+      if (picked) {
+        if (acp && !approved) finishRejectedAcpTool(p.toolCall);
+        conn.reply(r.id, picked.reply);
+      } else if (acp) {
         if (!approved) finishRejectedAcpTool(p.toolCall);
         const option = approved ? allow : deny;
         conn.reply(r.id, {
@@ -95,8 +135,12 @@ export function createHarnessRequests({ conn, codex, events, signal, turnEnded, 
             : { outcome: 'cancelled' },
         });
       } else if (scoped) {
-        conn.reply(r.id, { permissions: approved ? p.permissions : {}, scope: 'turn' });
-      } else conn.reply(r.id, { decision: approved ? 'accept' : 'decline' });
+        conn.reply(r.id, {
+          permissions: approved ? p.permissions : {},
+          scope: 'turn',
+          ...(approved && strictAutoReview ? { strictAutoReview: true } : {}),
+        });
+      } else conn.reply(r.id, { decision: approved ? 'accept' : denyDecision });
     } catch (error) {
       if (isClosed() || signal.aborted || reqSignal.aborted) return;
       if (acp) finishRejectedAcpTool(p.toolCall);

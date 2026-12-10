@@ -217,7 +217,7 @@ export async function checkNativeWorkspace(adapter, request, signal) {
 }
 
 export async function checkCodexConfig(conn, request) {
-  if (!request.projectRoot || request.projectRoot === request.root) return;
+  if (!request.projectRoot || request.projectRoot === request.root) return null;
   const read = cwd => conn.request('config/read', {cwd, includeLayers:true});
   const [origin, agent] = await Promise.all([read(request.projectRoot),read(request.root)]);
   const layers = r => r.layers?.map(l => [l.name.type, !!l.disabledReason]);
@@ -241,4 +241,5 @@ export async function checkCodexConfig(conn, request) {
     if (policy && hasWorkspaceRule(policy, request.repoRoot || request.projectRoot, request.worktreeRoot || request.root))
       throw Error('The Codex profile contains a path rule bound to this checkout. Use the project workspace.');
   }
+  return origin;
 }

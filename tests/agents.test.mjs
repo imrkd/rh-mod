@@ -912,8 +912,9 @@ test('agent permissions wait for the owner, resume the same prompt, and remember
   assert.equal(follow.state, 'done', follow.error);
   for (const method of ['thread/start', 'thread/resume']) {
     const { params } = (await events()).find(e => e.method === method);
-    for (const key of ['sandbox', 'config', 'approvalPolicy', 'approvalsReviewer'])
+    for (const key of ['sandbox', 'config', 'approvalPolicy'])
       assert.equal(Object.hasOwn(params, key), false, key);
+    assert.equal(params.approvalsReviewer, 'auto_review');
   }
   const [grant] = (await call('permissions',{session:owner})).grants;
   await call('permissions',{session:owner,revoke:grant.id});
@@ -981,7 +982,8 @@ test('dispatch requires an available selected model and leaves the harness profi
   const [agent] = await start({ harness: 'Codex', model: 'test' });
   assert.equal(agent.state, 'done', agent.error);
   const config = (await events()).find(e => e.method === 'thread/start');
-  assert.deepEqual(Object.keys(config.params).sort(), ['cwd', 'ephemeral', 'model']);
+  assert.deepEqual(Object.keys(config.params).sort(), ['approvalsReviewer', 'cwd', 'ephemeral', 'model']);
+  assert.equal(config.params.approvalsReviewer, 'auto_review');
 });
 
 test('a full answer can be materialized through status or the Agent pane’s file route', async (t) => {
@@ -1158,7 +1160,7 @@ async function seedMessageTarget(root, dbFile, state, blocked) {
     if (blocked === 'lock')
       db.prepare('INSERT INTO store_locks VALUES(?,?,?)').run('worktree:' + id, process.pid, now);
     if (blocked === 'permission')
-      db.prepare('INSERT INTO agent_permissions VALUES(?,?,?,NULL)').run('read-' + id, turn, 'Read');
+      db.prepare('INSERT INTO agent_permissions(id,turn,description,decision) VALUES(?,?,?,NULL)').run('read-' + id, turn, 'Read');
     if (blocked === 'question')
       db.prepare('INSERT INTO agent_questions(id,turn,questions) VALUES(?,?,?)').run('question-' + id, turn, '[]');
     return { id, turn };
@@ -1413,7 +1415,7 @@ test('a chat sees and answers its agents after Claude changes into a project sub
     db.prepare("INSERT INTO receipt_owners VALUES(?,?,?)").run(project,request,owner);
     db.prepare("INSERT INTO chat_returns VALUES(?,'pending')").run(batch);
     db.prepare("INSERT INTO agent_permission_targets VALUES(?,?,?,?,?,0)").run(turn,project,harness,'profile',harness);
-    db.prepare("INSERT INTO agent_permissions VALUES(?,?,?,NULL)").run(permission,turn,'Run check');
+    db.prepare("INSERT INTO agent_permissions(id,turn,description,decision) VALUES(?,?,?,NULL)").run(permission,turn,'Run check');
     return {agent,batch,request,turn,permission};
   }
   const codex = await assignment(root,session,'Codex'), antigravity = await assignment(child,session,'agy');

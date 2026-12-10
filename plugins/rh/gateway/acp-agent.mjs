@@ -62,6 +62,7 @@ export async function runAcpSession(route, request, events, signal, editorSettin
   const requests = createHarnessRequests({
     conn,
     codex: false,
+    adapter: route.adapter,
     events,
     signal,
     turnEnded,

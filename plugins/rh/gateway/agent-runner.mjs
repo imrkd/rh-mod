@@ -114,8 +114,8 @@ async function runTurn(ctx, row, origin) {
       askAgentQuestion(db, row.id, questions, AbortSignal.any([ctl.signal, withdrawn])),
     dispatching: () => record('dispatching', 'prompt', ''),
     hasAgentApproval: () => hasAgentApproval(db, permissionTarget(projectRoot, r, profile?.dir), row.id),
-    permission: (spec, withdrawn) => awaitPermission(db, permissionTarget(projectRoot, r, profile?.dir), row.id, spec,
-      withdrawn ? AbortSignal.any([ctl.signal, withdrawn]) : ctl.signal, record),
+    permission: (spec, withdrawn, choices) => awaitPermission(db, permissionTarget(projectRoot, r, profile?.dir), row.id, spec,
+      withdrawn ? AbortSignal.any([ctl.signal, withdrawn]) : ctl.signal, record, choices),
     sessionCost: (amount, currency) => recordSessionCost(db, row.agentId, amount, currency),
     accepted: () => record('accepted', 'prompt', ''),
     thread: (s, m, provider) => {

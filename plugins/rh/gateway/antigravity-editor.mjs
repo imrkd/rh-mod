@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 import { canVerifyAntigravityWorkspaceTrust, antigravityProjectSettings } from './native-workspace.mjs';
-import { spawnHarness, stopChild } from './wire.mjs';
 import { beforePrompt, HarnessSetupTimeout } from './harness-deadline.mjs';
 
 // Only raised before sending user work. After dispatch, a transport error
@@ -41,41 +40,12 @@ export async function antigravityEditorSettings(thread, projectRoot) {
   } catch { return null; }
 }
 
-async function nativeEditorMode(cwd, settings, signal) {
-  const selected = settings.profile.agentMode || 'auto';
-  if (settings.project.id && selected !== 'auto') return selected;
-  // The CLI initializes its project locally. With no pinned mode, the CLI
-  // chooses Auto only on eligible accounts and hosts. Query native eligibility
-  // on this zero-turn command; no mode override ever travels with the task.
-  const args = [...(selected === 'auto' ? ['--mode=auto'] : []), '--print','/permissions','--output-format','json'];
-  const child = spawnHarness('agy', 'agy', args, {cwd, stdio:['ignore','pipe','pipe']});
-  const exited = new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); });
-  exited.catch(() => { /* Handled when awaited below; avoids unhandled rejection if aborted first. */ });
-  const stop = () => { void stopChild(child); };
-  signal.addEventListener('abort', stop, {once:true});
-  let output = '', diagnostic = '';
-  try {
-    signal.throwIfAborted();
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', data => { if (output.length < 262144) output += data; });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', data => { diagnostic = (diagnostic + data).slice(-4000); });
-    if (await beforePrompt('Antigravity', 'the native permissions check', () => exited, signal, 4000) !== 0) return null;
-    const receipt = JSON.parse(output);
-    if (receipt.status !== 'SUCCESS' || receipt.conversation_id !== '' || receipt.num_turns !== 0 ||
-        receipt.command?.name !== 'permissions') return null;
-    if (selected === 'auto' && /--mode auto is not available[^\n]*continuing in the default mode/i.test(diagnostic))
-      return 'default';
-    return selected;
-  } catch {
-    if (signal.aborted) throw signal.reason;
-    // Mode detection is optional. No editor session has been opened yet.
-    return null;
-  }
-  finally {
-    signal.removeEventListener('abort', stop);
-    await stopChild(child);
-  }
+function availableEditorModes(opened) {
+  const list = opened?.modes?.availableModes;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((mode) => (typeof mode === 'string' ? mode : mode?.id ?? mode?.modeId))
+    .filter((id) => typeof id === 'string' && id);
 }
 
 export async function closeAntigravityEditorSession(conn, sessionId) {
@@ -103,14 +73,8 @@ export async function openAntigravityEditorSession(conn, hello, request, setting
   const verify = (thread) => beforePrompt('Antigravity', 'editor project verification',
     () => antigravityEditorSettings(thread, projectRoot), signal);
   try {
-    const mode = await nativeEditorMode(request.root, settings, signal);
     signal.throwIfAborted();
-    if (!mode) throw unsupported('No confirmed native mode.');
-    if (!settings.project.id) {
-      if (request.thread) throw unsupported('No native project.');
-      settings = await verify(undefined);
-      if (!settings?.project.id) throw unsupported('No native project.');
-    }
+    if (!settings.project.id) throw unsupported('No native project.');
     let sessionId = request.thread;
     if (!sessionId) {
       // Wait at most the setup deadline for the new ID even on stop. Without
@@ -138,8 +102,23 @@ export async function openAntigravityEditorSession(conn, hello, request, setting
     if (opened?.sessionId) openedIds.add(opened.sessionId);
     signal.throwIfAborted();
     const bound = await verify(sessionId);
-    if (opened?.sessionId !== sessionId || opened.modes?.currentModeId !== mode ||
-        !isDeepStrictEqual(bound, settings)) throw unsupported('The editor did not confirm the native project and mode.');
+    if (opened?.sessionId !== sessionId || !isDeepStrictEqual(bound, settings))
+      throw unsupported('The editor did not confirm the native project.');
+    const available = availableEditorModes(opened);
+    const currentMode = opened.modes?.currentModeId;
+    const explicitMode = settings.profile.agentMode === '' ? 'default' : settings.profile.agentMode;
+    const setMode = async (modeId) => {
+      await beforePrompt('Antigravity', 'session/set_mode',
+        () => conn.request('session/set_mode', { sessionId, modeId }), signal);
+      signal.throwIfAborted();
+    };
+    if (!explicitMode) {
+      if (currentMode !== 'auto' && available.includes('auto')) await setMode('auto');
+    } else if (currentMode !== explicitMode) {
+      if (available.includes(explicitMode)) await setMode(explicitMode);
+      else if (explicitMode !== 'auto')
+        throw unsupported('The editor did not confirm the native project and mode.');
+    }
     return opened;
   } catch (error) {
     const closed = await Promise.all([...openedIds].map(id => closeAntigravityEditorSession(conn, id)));

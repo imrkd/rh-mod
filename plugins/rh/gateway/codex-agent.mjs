@@ -51,7 +51,9 @@ export async function runCodexSession(route, request, events, signal) {
   const codexStarted = deferred();
   const messages = new Map(),
     completions = new Map(),
-    codexResponses = new Set();
+    codexResponses = new Set(),
+    autoReviews = new Map();
+  let strictAutoReview = false;
   const codexUsage = createCodexUsage(!request.thread, events);
   const evidence = skillProbe((kind, key, body) => events.record?.(kind, key, body));
   const accept = () => {
@@ -63,6 +65,7 @@ export async function runCodexSession(route, request, events, signal) {
   const requests = createHarnessRequests({
     conn,
     codex: true,
+    adapter: 'Codex',
     events,
     signal,
     turnEnded,
@@ -70,6 +73,8 @@ export async function runCodexSession(route, request, events, signal) {
     isClosed,
     getSession: () => session,
     getTurn: () => turn,
+    getAutoReview: (itemId) => (itemId ? autoReviews.get(itemId) : undefined),
+    isStrictAutoReview: () => strictAutoReview,
   });
   const { handleRequest, cancelPermission, cancelPermissionsForTool, cancelAllPermissions } = requests;
   const belongsToTurn = (id) => Boolean(id && id === (turn || observedTurn));
@@ -93,6 +98,10 @@ export async function runCodexSession(route, request, events, signal) {
       codexStarted.resolve(id);
     }
     if (belongsToTurn(id)) {
+      if (method === 'autoApprovalReview/strictReviewRequired') strictAutoReview = true;
+      if (method === 'item/autoApprovalReview/completed' && p.targetItemId && p.review &&
+          !['approved', 'inProgress'].includes(p.review.status))
+        autoReviews.set(p.targetItemId, p.review);
       const modelItem = ['reasoning', 'agentMessage'].includes(p.item?.type) && ['item/started', 'item/completed'].includes(method);
       const modelDelta = method === 'item/agentMessage/delta' || method.startsWith('item/reasoning/');
       const response = modelItem ? p.item.id : modelDelta ? p.itemId : null;
@@ -199,12 +208,15 @@ export async function runCodexSession(route, request, events, signal) {
     await setup.request('initialize', initializeParams(pluginVersion));
     conn.notify('initialized', {});
     publish(request.thread ? 'Continuing session' : 'Opening session');
-    await checkCodexConfig(setup, request);
+    const codexConfig = (await checkCodexConfig(setup, request)) ||
+      (await setup.request('config/read', { cwd: request.root }));
+    const explicitReviewer = codexConfig?.config?.approvals_reviewer;
     const model = route.model;
     if (!request.thread) requireSelection(await codexModels(setup), model, route.effort, 'Codex');
     const configuration = {
       cwd: request.root,
       model,
+      ...(!explicitReviewer ? { approvalsReviewer: 'auto_review' } : {}),
       ...(request.thread ? { threadId: request.thread, excludeTurns: true } : { ephemeral: false }),
     };
     const opened = await setup.request(request.thread ? 'thread/resume' : 'thread/start', configuration);

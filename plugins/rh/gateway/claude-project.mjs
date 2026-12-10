@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { profileEnv } from './claude-accounts.mjs';
 import { hasWorkspaceRule, workspaceBoundRule } from './native-workspace.mjs';
-import { describePermission } from './agent-permissions.mjs';
+import { describePermission, resolvePermissionResult } from './agent-permissions.mjs';
 import { readClaudeControl, readClaudeSetup } from './claude-setup-output.mjs';
 
 const hooksOff = JSON.stringify({ disableAllHooks: true, enabledPlugins: { 'rh@rh-mod': false } });
@@ -126,11 +126,11 @@ export async function claudeLaunchSettings(request, dir, events, signal) {
       disabled.push(name);
       continue;
     }
-    const ask = () => {
+    const ask = async () => {
       events.activity('Waiting for your permission');
-      return events.permission(describePermission('Connect project MCP server', {
+      return resolvePermissionResult(await events.permission(describePermission('Connect project MCP server', {
         reason: 'Connect project MCP server ' + name, toolCall: { locations: [{path:server.path}] },
-      }), signal);
+      }), signal)).allowed;
     };
     const status = await serverStatus(origin, dir, name, signal);
     if (status === 'disabled') {

@@ -49,11 +49,16 @@ import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { oversized } from ${JSON.stringify(oversizedFixture)};
 let resumed = false;
+const offeredModes = process.env.FIXTURE_EDITOR_MODES
+  ? JSON.parse(process.env.FIXTURE_EDITOR_MODES)
+  : undefined;
+let currentModeId = process.env.FIXTURE_EDITOR_CURRENT_MODE || 'default';
 for await (const line of createInterface({input:process.stdin})) {
   const {id, method, params} = JSON.parse(line);
   appendFileSync(process.env.RH_MOD_TEST_LOG, JSON.stringify({method,params}) + '\\n');
   let result = {};
   if (method === 'session/resume') resumed = true;
+  if (method === 'session/set_mode') currentModeId = params.modeId;
   if (method === 'session/close' && resumed && process.env.FIXTURE_EDITOR_CLOSE_STALLS === '1') continue;
   if (method === 'session/prompt') {
     if (process.env.FIXTURE_EDITOR_COMPLETES === 'lost-tool') {
@@ -84,14 +89,15 @@ for await (const line of createInterface({input:process.stdin})) {
     agentCapabilities:{sessionCapabilities:{close:{},resume:{}}}
   };
   if (['session/new','session/resume'].includes(method)) result = {
-    sessionId:${JSON.stringify(session)}, modes:{currentModeId:'default'},
+    sessionId:${JSON.stringify(session)},
+    modes:{currentModeId, ...(offeredModes ? {availableModes:offeredModes} : {})},
     configOptions:[{id:'model',currentValue:'gemini-4-neon',options:[{value:'gemini-4-neon'}]}]
   };
   console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
 }
 `;
 
-async function runAssignment(t, recordedProject, mode = 'default', workspace = 'project', complete = false, closeStalls = false, permissionsStall = false) {
+async function runAssignment(t, recordedProject, mode = 'default', workspace = 'project', complete = false, closeStalls = false, extraEnv = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'rh-mod-agy-editor-'));
   t.after(() => rm(dir, {recursive:true,force:true}));
   const profile = join(dir, '.gemini/antigravity-cli');
@@ -101,7 +107,7 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
   await Promise.all([mkdir(profile,{recursive:true}), mkdir(projects,{recursive:true}), mkdir(bin), mkdir(project)]);
   for (const id of [defaultProject, otherProject])
     await writeFile(join(projects, id + '.json'), JSON.stringify({id}));
-  const settings = {modelProvider:'gemini',agentMode:mode};
+  const settings = {modelProvider:'gemini', ...(mode !== null ? {agentMode:mode} : {})};
   if (workspace === 'worktree') {
     settings.trustedWorkspaces = [project];
     await mkdir(join(project,'.agents'));
@@ -130,8 +136,8 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
     FIXTURE_NODE:process.execPath, FIXTURE_EDITOR:peer, FIXTURE_NATIVE:nativeFixture, RH_MOD_TEST_LOG:log,
     FIXTURE_EDITOR_COMPLETES: complete === true ? '1' : complete || '0',
     FIXTURE_EDITOR_CLOSE_STALLS: closeStalls ? '1' : '0',
-    ...(permissionsStall ? {FIXTURE_SETUP_HANG:'permissions'} : {}),
-    ...(permissionsStall || complete === 'lost-tool' ? {NODE_OPTIONS:'--import=' + clock} : {}),
+    ...(complete === 'lost-tool' ? {NODE_OPTIONS:'--import=' + clock} : {}),
+    ...extraEnv,
   };
   if (workspace === 'worktree') {
     execFileSync('git', ['init', '-q'], {cwd:project, env});
@@ -144,7 +150,7 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
     input:JSON.stringify({message, route:{harness:'agy',model:'gemini-4-neon',workspace}, waitMs:10000}),
   }));
   const events = (await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
-  if (!permissionsStall) assert.ok(events.some(e => e.method === 'session/resume'), 'the editor verification was attempted');
+  assert.ok(events.some(e => e.method === 'session/resume'), 'the editor verification was attempted');
   const deliveries = events.filter(e => e.method === 'session/prompt' || e.method === 'antigravity-prompt');
   if (closeStalls) {
     assert.deepEqual(deliveries, []);
@@ -157,15 +163,60 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
     assert.equal(delivered.split('\n').at(-1), message);
     assert.notEqual(events.find(e => e.method === 'session/resume')?.params.cwd, project);
   } else assert.equal(delivered, message);
-  return {agent, method:delivery.method, events};
+  return {agent, method:delivery.method, events, project, env};
 }
 
-test('a timed-out Antigravity mode check falls back without opening an editor session', async t => {
-  const {agent, method, events} = await runAssignment(t, defaultProject, 'auto', 'project', false, false, true);
+test('Antigravity editor switches to auto mode via ACP when agentMode is unset and auto is offered', async t => {
+  const offered = [{id:'default',name:'Default'}, {id:'auto',name:'Auto'}, {id:'plan',name:'Plan'}];
+  const {agent, method, events, project, env} = await runAssignment(t, defaultProject, null, 'project', true, false, {
+    FIXTURE_EDITOR_MODES: JSON.stringify(offered),
+  });
   assert.equal(agent.state, 'done', agent.error);
-  assert.equal(method, 'antigravity-prompt');
-  assert(events.some(e => e.method === 'native-permissions'));
-  assert(!events.some(e => /^session\//.test(e.method)));
+  assert.equal(method, 'session/prompt');
+  assert(!events.some(e => e.method === 'native-permissions'), 'must not run /permissions probe');
+  const setModes = events.filter(e => e.method === 'session/set_mode');
+  assert.deepEqual(setModes.map(e => e.params), [{sessionId:session, modeId:'auto'}]);
+
+  // Follow-up resume also requests auto mode when the resumed session reports default.
+  const [follow] = JSON.parse(execFileSync(process.execPath, [agents, 'followup'], {
+    cwd:project, env, encoding:'utf8', timeout:15000,
+    input:JSON.stringify({agentId:agent.id, message:'Follow up.', waitMs:10000}),
+  }));
+  assert.equal(follow.state, 'done', follow.error);
+  const allEvents = (await readFile(env.RH_MOD_TEST_LOG, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(allEvents.filter(e => e.method === 'session/set_mode' && e.params.modeId === 'auto').length, 2);
+});
+
+test('Antigravity editor stays in reported mode without failing when auto is not offered', async t => {
+  const offered = [{id:'default',name:'Default'}, {id:'accept-edits',name:'Accept edits'}, {id:'plan',name:'Plan'}];
+  const {agent, method, events} = await runAssignment(t, defaultProject, null, 'project', true, false, {
+    FIXTURE_EDITOR_MODES: JSON.stringify(offered),
+  });
+  assert.equal(agent.state, 'done', agent.error);
+  assert.equal(method, 'session/prompt');
+  assert.deepEqual(events.filter(e => e.method === 'session/set_mode'), []);
+});
+
+test('Antigravity editor respects an explicit agentMode in settings.json', async t => {
+  const offered = [{id:'default',name:'Default'}, {id:'auto',name:'Auto'}, {id:'plan',name:'Plan'}];
+  // Explicit default (and empty string saved by /config) must not switch to auto.
+  for (const explicit of ['default', '']) {
+    const {agent, method, events} = await runAssignment(t, defaultProject, explicit, 'project', true, false, {
+      FIXTURE_EDITOR_MODES: JSON.stringify(offered),
+    });
+    assert.equal(agent.state, 'done', agent.error);
+    assert.equal(method, 'session/prompt');
+    assert.deepEqual(events.filter(e => e.method === 'session/set_mode'), []);
+  }
+  // Explicit plan applies plan via session/set_mode when offered.
+  const planned = await runAssignment(t, defaultProject, 'plan', 'project', true, false, {
+    FIXTURE_EDITOR_MODES: JSON.stringify(offered),
+  });
+  assert.equal(planned.agent.state, 'done', planned.agent.error);
+  assert.equal(planned.method, 'session/prompt');
+  assert.deepEqual(planned.events.filter(e => e.method === 'session/set_mode').map(e => e.params), [
+    {sessionId:session, modeId:'plan'},
+  ]);
 });
 
 test('Antigravity editor model output restarts the idle clock after a missing tool end', async t => {
