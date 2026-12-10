@@ -74,18 +74,32 @@ function drawNamedAgents($, ctx, {text, link, dangerLink, section, aside, togeth
       }] : []),
       ...options.values(),
     ];
+    const unavailableStatus = draft.disabled ? 'Disabled'
+      : draft.signedOut ? 'Signed out'
+      : (draft.route && !models.length) || draft.model ? 'Unavailable' : '';
     const editor = [
       field('named-name', 'Name', 'e.g. reviewer', draft.name, value => { draft.name = value; }, undefined, consumeFocus('named-name') ? {autoFocus:true} : {}),
       options.size ? select('named-harness', 'Harness or account', draft.route, harnessOptions, value => {
         const selected = data.models.find(row => routeKey(row) === value);
-        Object.assign(draft, {route:value, harness:selected?.harness, profileId:selected?.profileId, model:'', effort:'default'});
+        const savedRow = !selected && value ? data.rows.find(row => routeKey(row) === value) : undefined;
+        const disabled = !selected && Boolean(value && (data.disabled?.includes(value) || savedRow?.disabled));
+        const signedOut = !selected && !disabled && value ? (data.signedOutTargets?.[value] || savedRow?.signedOut || '') : '';
+        Object.assign(draft, {
+          route: value,
+          harness: selected?.harness || (!selected && value ? (data.disabledNames?.[value] || savedRow?.account || savedRow?.harness) : undefined),
+          profileId: selected?.profileId || savedRow?.profileId,
+          model: '',
+          effort: 'default',
+          disabled,
+          signedOut,
+        });
       }) : quiet('No available models. Check your harnesses.'),
       models.length ? select('named-model', 'Model', draft.model, [
         {value:'', label:'Choose a model'}, ...models.map(row => ({value:row.model, label:row.name || row.model})),
       ], value => { draft.model = value; draft.effort = 'default'; }) : null,
       invalidEffort && text('“' + draft.effort + '” effort is not offered by this model. Choose ' + effortChoices.join(', ') + '.', {color:color.needsYou, wrap:'wrap'}),
       model ? select('named-effort', 'Effort', draft.effort, effortOptions,
-        value => { draft.effort = value; }) : (draft.original && quiet(draft.model + ' · ' + draft.effort + ' effort · ' + (draft.disabled ? 'Disabled' : draft.signedOut ? 'Signed out' : 'Unavailable'))),
+        value => { draft.effort = value; }) : (unavailableStatus && quiet([draft.model && draft.model + ' · ' + draft.effort + ' effort', unavailableStatus].filter(Boolean).join(' · '))),
       draft.confirmDelete ? together(quiet('Delete ' + draft.original + '?'),
         dangerLink('named-confirm-delete', 'Delete', remove),
         link('named-keep', 'Keep', () => change({...draft, confirmDelete:false}))) :

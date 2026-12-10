@@ -59,3 +59,31 @@ test('usage table never invents a count for a running or finished unreported tur
   expect(usageSummary(sample(null), {}, 'chat')).toContain('? in · ? out · ? cached');
   expect(usageSummary(sample({input:0,cached:0,output:0}), {}, 'chat')).toContain('0 in · 0 out · 0 cached');
 });
+
+test('usageSummary formats nested model allowances with window name and no double dot', () => {
+  const agyTotal = tally([split]);
+  const claudeTotal = tally([split]);
+  const sample = {
+    ...tally([split, split]),
+    ledger: {
+      harnesses: [
+        { harness: 'agy', models: [{ model: 'gemini-4-neon', ...agyTotal }] },
+        { harness: 'Claude', account: 'Work', profileId: 'work', models: [{ model: 'sonnet', ...claudeTotal }] },
+      ],
+    },
+  };
+  const nestedReadings = [
+    { harness: 'agy', window: 'session', windowMinutes: 300, model: { name: 'Gemini 4 Neon' }, usedPercent: 10 },
+    { harness: 'agy', window: 'session', windowMinutes: 300, model: { name: 'Claude and GPT models' }, usedPercent: 0 },
+    { harness: 'agy', window: 'weekly', windowMinutes: 10080, model: { name: 'Gemini 4 Neon' }, usedPercent: 37 },
+    { harness: 'Claude Code', profileId: 'work', window: 'weekly', windowMinutes: 10080, usedPercent: 52 },
+    { harness: 'Claude Code', profileId: 'work', window: 'weekly', windowMinutes: 10080, model: { name: 'Fable' }, usedPercent: 99 },
+  ];
+  const plain = usageSummary(sample, {}, 'chat', { readings: nestedReadings });
+  const md = usageSummary(sample, {}, 'chat', { markdown: true, readings: nestedReadings });
+  expect(plain).not.toContain('· ·');
+  expect(md).not.toContain('· ·');
+  expect(plain).toContain('Antigravity · Session (Gemini 4 Neon) 10% used · Session (Claude and GPT models) 0% used · Week (Gemini 4 Neon) 37% used');
+  expect(md).toContain('**Antigravity** · Session (Gemini 4 Neon) 10% used · Session (Claude and GPT models) 0% used · Week (Gemini 4 Neon) 37% used');
+  expect(plain).toContain('Claude · Work · Week 52% used · Week (Fable) 99% used');
+});

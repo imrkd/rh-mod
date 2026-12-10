@@ -28,7 +28,14 @@ function present(snapshot, inventory) {
       ...(invalidEffort ? { invalidEffort: true, offeredEfforts: modelEffortChoices(model) } : {}),
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
-  return {rows, models, version:snapshot.version};
+  return {
+    rows,
+    models,
+    disabled: inventory.disabled || [],
+    disabledNames,
+    signedOutTargets,
+    version: snapshot.version,
+  };
 }
 
 export async function readNamedAgents($) {

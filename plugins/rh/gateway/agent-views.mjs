@@ -92,6 +92,22 @@ export function projectEdits(db, route, turn) {
   };
 }
 
+function staleRemovedNote(space, commit) {
+  const what = space.branchKept ? 'The stale worktree was removed' : 'The stale worktree and branch were removed';
+  const sha = commit ? commit.slice(0, 12) : '';
+  const refs = Array.isArray(space.staleRefs) ? space.staleRefs : [];
+  if (refs.length) {
+    const shown = refs.slice(0, 3).join(', ') + (refs.length > 3 ? ' and ' + (refs.length - 3) + ' more' : '');
+    return what + '; ' + (sha ? 'commit ' + sha + ' is' : 'its commit is') +
+      ' not in the project checkout’s HEAD and is still on ' + shown + '.';
+  }
+  if (space.staleSquashMergedInto) {
+    return what + '; its changes were squash-merged into ' + space.staleSquashMergedInto +
+      ' and are not in the project checkout’s HEAD.';
+  }
+  return what + '; ' + (sha ? 'commit ' + sha + ' is' : 'its commit is') + ' not in the project checkout’s HEAD.';
+}
+
 export function turnEvidence(db, turn, limit = 1400, { superseded = false, newerTurnRunning = false } = {}) {
   const row = getTurnEvidenceDetail(db, turn);
   const data = json(row?.data);
@@ -103,7 +119,10 @@ export function turnEvidence(db, turn, limit = 1400, { superseded = false, newer
   const unedited = Boolean(space.unedited) && turn >= (space.firstTurn ?? 0);
   const isMerged = Boolean(space.merged && retired);
   const isStaleRemoved = Boolean(space.stale && retired);
+  const isStaleIntegrated = Boolean(isStaleRemoved && space.staleInCheckout);
+  const isStaleUnintegrated = Boolean(isStaleRemoved && !space.staleInCheckout);
   const { branch, commit, workspace, fingerprints: _fp, commitsAhead: _ca, ...recorded } = data;
+  const staleCommit = space.staleCommit || commit;
   const inspectBase = data.base || space.head;
   const hasCommits = data.commitsAhead !== undefined
     ? data.commitsAhead > 0
@@ -124,6 +143,11 @@ export function turnEvidence(db, turn, limit = 1400, { superseded = false, newer
       ...(!newerTurnRunning && inspectCmd ? { inspect: inspectCmd } : {}),
       ...(!newerTurnRunning && prepared?.linkedPaths?.length ? { linkedDirectories: prepared.linkedPaths } : {}),
     } : {}),
+    ...(isStaleUnintegrated ? {
+      ...(staleCommit ? { commit: staleCommit } : {}),
+      ...(space.staleRefs?.length ? { refs: space.staleRefs } : {}),
+      ...(space.staleSquashMergedInto ? { squashMergedInto: space.staleSquashMergedInto } : {}),
+    } : {}),
     application:
       unedited
         ? 'no changes'
@@ -131,7 +155,7 @@ export function turnEvidence(db, turn, limit = 1400, { superseded = false, newer
           ? space.removed ? 'removed' : 'removal pending'
         : isMerged
           ? 'merged'
-        : isStaleRemoved
+        : isStaleIntegrated
           ? 'integrated'
         : retired
           ? 'removed'
@@ -145,6 +169,7 @@ export function turnEvidence(db, turn, limit = 1400, { superseded = false, newer
     ...(data.incomplete ? { turnState: row.state, ...(row.error ? { reason: row.error } : {}) } : {}),
     ...(retired ? { workspaceRemoved: true } : {}),
     ...(unedited ? { worktree: 'This agent changed nothing, so its worktree was removed. A follow-up gets a new worktree from HEAD.' } : {}),
+    ...(isStaleUnintegrated ? { worktree: staleRemovedNote(space, staleCommit) } : {}),
     ...(prepared?.turn === turn && prepared.note ? { preparation: prepared.note } : {}),
     files: data.files.slice(0, Math.max(2, Math.floor(limit / 60))),
     preview: data.preview.slice(0, limit),

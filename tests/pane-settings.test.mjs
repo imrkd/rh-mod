@@ -593,3 +593,71 @@ test('desktop Harnesses shares one column grid across sections, keeps long label
   assert.ok(termLines.some(line => /Week\s+━+╌+\s+52%\s+3 days/.test(line)));
   assert.ok(termLines.some(line => /· Claude and …\s+╌+\s+0%/.test(line)));
 });
+
+test('named-agent editor clears stale disabled/signedOut state when switching harness and reflects the new harness state', async () => {
+  const baseState = {
+    screen: 'settings',
+    namedAgents: {
+      rows: [
+        { name: 'docs-writer', harness: 'Codex', account: 'Codex', model: 'gpt-6.2-sol', effort: 'high', available: false, disabled: true },
+        { name: 'agy-reviewer', harness: 'agy', account: 'agy', model: 'gemini-4-neon', effort: 'medium', available: false, signedOut: 'Antigravity is signed out.' },
+      ],
+      models: [
+        { harness: 'OpenCode', model: 'zai/glm-5.3', name: 'GLM 5.3' },
+      ],
+      disabled: ['harness:Codex'],
+      disabledNames: { 'harness:Codex': 'Codex' },
+      signedOutTargets: { 'harness:agy': 'Antigravity is signed out.' },
+      version: 1,
+    },
+    permissionSettings: { project: '/fixture', session: 's', grants: [] },
+  };
+
+  const editorText = (tree) => {
+    const full = renderText(tree, 58).join('\n');
+    const start = full.indexOf('Name:');
+    const end = full.indexOf('Standing permissions');
+    return full.slice(start, end);
+  };
+
+  // 1. Editing a disabled agent and switching to an available harness clears Disabled and shows no stale unavailable line.
+  let tree = await pane(baseState, 58, 'desktop');
+  find(tree, 'named-agent-docs-writer').props.onPress({ surface: 'desktop' });
+  tree = await drawPane(host, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  assert.match(editorText(tree), /gpt-6\.2-sol · high effort · Disabled/);
+
+  await find(tree, 'named-harness').props.onSelect('harness:OpenCode');
+  tree = await drawPane(host, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  const afterAvailable = editorText(tree);
+  assert.equal(S.namedDraft.disabled, false);
+  assert.equal(S.namedDraft.signedOut, '');
+  assert.doesNotMatch(afterAvailable, /Disabled|Signed out|Unavailable|· default effort/);
+  assert.ok(find(tree, 'named-model'), 'Model select is shown for the new available harness');
+
+  // 2. Switching to a signed-out harness reflects the new harness's real Signed out state without a leading dot.
+  await find(tree, 'named-harness').props.onSelect('harness:agy');
+  tree = await drawPane(host, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  const afterSignedOut = editorText(tree);
+  assert.equal(S.namedDraft.disabled, false);
+  assert.ok(S.namedDraft.signedOut);
+  assert.match(afterSignedOut, /Signed out/);
+  assert.doesNotMatch(afterSignedOut, /Disabled|· default effort/);
+
+  // 3. Editing a signed-out agent and switching to an available harness clears Signed out.
+  tree = await pane(baseState, 58, 'desktop');
+  find(tree, 'named-agent-agy-reviewer').props.onPress({ surface: 'desktop' });
+  tree = await drawPane(host, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  assert.match(editorText(tree), /gemini-4-neon · medium effort · Signed out/);
+
+  await find(tree, 'named-harness').props.onSelect('harness:OpenCode');
+  tree = await drawPane(host, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  const afterClearSignedOut = editorText(tree);
+  assert.equal(S.namedDraft.disabled, false);
+  assert.equal(S.namedDraft.signedOut, '');
+  assert.doesNotMatch(afterClearSignedOut, /Disabled|Signed out|Unavailable|· default effort/);
+
+  // 4. Clearing Harness back to '' shows no stale Unavailable line.
+  await find(tree, 'named-harness').props.onSelect('');
+  tree = await drawPane(host, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  assert.doesNotMatch(editorText(tree), /Disabled|Signed out|Unavailable|· default effort/);
+});

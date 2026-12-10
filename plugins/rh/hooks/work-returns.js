@@ -309,6 +309,7 @@ export function returnFindings(receipt, omitAnswer = false) {
     const projectAgents = agents.filter((w) => w.projectEdits || w.workspaceMode === 'project');
     const alreadyMerged = agents.filter((w) => w.work?.application === 'merged' && !w.work?.superseded);
     const alreadyIntegrated = agents.filter((w) => w.work?.application === 'integrated' && !w.work?.superseded);
+    const staleRemoved = agents.filter((w) => w.work?.application === 'removed' && w.work?.worktree && !w.work?.superseded);
 
     if (committedOnlyAgents.length) {
       parts.push(
@@ -375,6 +376,9 @@ export function returnFindings(receipt, omitAnswer = false) {
     }
     if (alreadyIntegrated.length && !pendingAgents.length) {
       parts.push('These edits were already integrated and their worktree and branch were removed.');
+    }
+    if (staleRemoved.length && !pendingAgents.length) {
+      for (const note of new Set(staleRemoved.map((w) => w.work.worktree))) parts.push(note);
     }
     if (agents.some((w) => w.work?.incomplete || w.priorPending?.incomplete)) {
       const turnNums = [...new Set(

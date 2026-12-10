@@ -723,7 +723,7 @@ test('runner runs tidy before marking done so store_locks is clear immediately o
   assert.deepEqual(await project.leftovers(), nothingLeft);
 });
 
-test('stale-cleaned (cleanupPeriodDays) worktrees report integrated and removed with no merge instruction', async (t) => {
+test('stale-cleaned (cleanupPeriodDays) worktrees only report integrated when commit is in checkout HEAD, otherwise say where it still is', async (t) => {
   const project = await gatewayProject(t);
   await project.write('app.txt', 'base\n');
   project.commit('Base');
@@ -735,15 +735,15 @@ test('stale-cleaned (cleanupPeriodDays) worktrees report integrated and removed 
   const mainBranch = project.git('symbolic-ref', '--short', 'HEAD');
   project.git('push', '-q', '-u', 'origin', mainBranch);
 
+  // 1. Commit pushed only to origin/open-pr (not in project checkout's HEAD):
+  // stale cleanup removes the worktree and branch, does NOT claim "integrated",
+  // and tells the chat where the commit still is.
   const openPushed = await project.startOpen('Pushed stale work', { session: 'owner', requestId: 'stale-report-req' });
   await project.write('pushed.txt', 'pushed\n', openPushed.tree);
   gitIn(openPushed.tree, project.env, 'add', 'pushed.txt');
   gitIn(openPushed.tree, project.env, 'commit', '-qm', 'Pushed commit');
   const pushed = await project.finish(openPushed);
-  project.git('checkout', '-q', '-b', 'feature');
-  project.git('merge', '-q', '--no-edit', pushed.work.worktreeBranch);
-  project.git('push', '-q', 'origin', 'feature');
-  project.git('checkout', '-q', mainBranch);
+  project.git('push', '-q', 'origin', pushed.work.worktreeBranch + ':refs/heads/open-pr');
 
   const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
   await utimes(pushed.work.worktreePath, old, old);
@@ -751,15 +751,44 @@ test('stale-cleaned (cleanupPeriodDays) worktrees report integrated and removed 
   assert.deepEqual(await project.leftovers(), nothingLeft);
 
   const st = await project.call('status', { agentId: pushed.id, session: 'owner' });
-  assert.equal(st.work.application, 'integrated');
+  assert.equal(st.work.application, 'removed');
   assert.equal(st.work.workspaceRemoved, true);
   assert.equal(st.work.worktreePath, undefined);
   assert.equal(st.work.worktreeBranch, undefined);
+  assert.equal(st.work.commit, pushed.work.commit);
+  assert.deepEqual(st.work.refs, ['origin/open-pr']);
 
   const receipt = await project.call('completion', { requests: ['stale-report-req'], session: 'owner' });
   const note = returnFindings(receipt);
-  assert.match(note, /already integrated.*removed/i);
+  assert.doesNotMatch(note, /already integrated/i);
+  assert.match(note, /stale worktree.*removed/i);
+  assert.match(note, /not in the project checkout/i);
+  assert.match(note, new RegExp(pushed.work.commit.slice(0, 12)));
+  assert.match(note, /origin\/open-pr/);
   assert.doesNotMatch(note, /merge the reviewed commit|work\.worktreeBranch|not merged yet/i);
+
+  // 2. Commit IS reachable from project checkout's HEAD (detached HEAD so mergedIntoCheckoutHead skips it,
+  // and stale cleanup removes it): reports integrated.
+  const openInHead = await project.startOpen('Detached HEAD stale work', { session: 'owner', requestId: 'stale-in-head-req' });
+  await project.write('in-head.txt', 'in head\n', openInHead.tree);
+  gitIn(openInHead.tree, project.env, 'add', 'in-head.txt');
+  gitIn(openInHead.tree, project.env, 'commit', '-qm', 'In detached HEAD');
+  const inHead = await project.finish(openInHead);
+  project.git('push', '-q', 'origin', inHead.work.worktreeBranch + ':refs/heads/in-head-branch');
+  project.git('checkout', '-q', '--detach', inHead.work.commit);
+
+  await utimes(inHead.work.worktreePath, old, old);
+  await project.call('list', { session: 'reconcile-stale-in-head' });
+  assert.deepEqual(await project.leftovers(), nothingLeft);
+
+  const stInHead = await project.call('status', { agentId: inHead.id, session: 'owner' });
+  assert.equal(stInHead.work.application, 'integrated');
+  assert.equal(stInHead.work.workspaceRemoved, true);
+
+  const receiptInHead = await project.call('completion', { requests: ['stale-in-head-req'], session: 'owner' });
+  const noteInHead = returnFindings(receiptInHead);
+  assert.match(noteInHead, /already integrated.*removed/i);
+  assert.doesNotMatch(noteInHead, /merge the reviewed commit|work\.worktreeBranch|not merged yet/i);
 });
 
 test('edits or deletions of .worktreeinclude copied ignored files keep the worktree and report the files', async (t) => {

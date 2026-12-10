@@ -24,6 +24,8 @@ For a review or second opinion, pick a different model family from the author, C
 
 Harnesses see no chat history. Write a standalone brief with the goal, decisions, scope, edit limits, checks and expected answer. For reviews, give the question and evidence, not the author's conclusion.
 
+Saved Claude account agents run headless and can do everything a normal session does except background shell commands, `Monitor`, and cron (the run ends with the turn), and rh-mod's own tools.
+
 Default edits are live and cannot be discarded. For read-only work, give a no-edit instruction without a worktree. Use `isolation: "worktree"` for proposals or concurrent editors (separate file scopes; start parallel worktree agents from a clean commit); worktrees do not install dependencies or build automatically (configure `worktree.symlinkDirectories` to share directories such as `node_modules`, or ask the agent to install/build if needed). Ask the person before falling back from refused isolation.
 
 ## While running

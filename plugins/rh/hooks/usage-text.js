@@ -7,6 +7,17 @@ import { elapsed } from './meter.js';
 import { modelLabel } from './run-reading.js';
 import { tokenCells, tokenLabels, tokenTotal, turnsText, unsplitNote } from './usage-format.js';
 
+function formatAllowances(rows) {
+  let window = '';
+  return rows.flatMap(row => {
+    if (!row.depth) window = row.label;
+    if (row.header) return [];
+    const part = row.depth ? row.label.replace(/^·\s*/, '') : '';
+    const label = row.depth ? (window ? window + ' (' + part + ')' : part) : row.label;
+    return [label + ' ' + allowanceValue(row)];
+  }).join(' · ');
+}
+
 export function usageSummary(stats, host, scope, { markdown = false, readings = [], now = Date.now() } = {}) {
   const hostItems = scope === 'chat' ? hostUsageItems(host?.usage, now) : [];
   const costs = reportedCosts(stats, readings, now);
@@ -17,7 +28,7 @@ export function usageSummary(stats, host, scope, { markdown = false, readings = 
   const entries = groups.flatMap(group => {
     const name = groupName(group);
     const allowances = allowanceRows({name:group.harness, profileId:group.profileId}, readings, now);
-    const allowance = allowances.filter(row => !row.header).map(row => row.label + ' ' + allowanceValue(row)).join(' · ');
+    const allowance = formatAllowances(allowances);
     const label = markdown ? bold(name) : name;
     const rows = [[allowance ? label + ' · ' + allowance : label, group.unattributed]];
     for (const model of group.models) rows.push([

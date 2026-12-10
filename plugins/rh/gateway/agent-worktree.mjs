@@ -211,7 +211,7 @@ export async function tidy(ctx, agentId, waitMs, { staleCutoffMs } = {}) {
       const turn = getLatestTurn(db, agentId);
       const recorded = getLatestRecordedEvidence(db, agentId);
       const settledTurn = ['done', 'failed', 'stopped'].includes(turn.state);
-      let mergedLatest = false, staleEligible = false, mergedBranch = '', expectedBranchTip = '';
+      let mergedLatest = false, staleEligible = false, staleInfo = null, mergedBranch = '', expectedBranchTip = '';
       if (!route?.discarded && settledTurn &&
           !(present.captureFailedTurn >= turn.id) &&
           (present.examined >= turn.id || recorded?.turn === turn.id)) {
@@ -220,9 +220,9 @@ export async function tidy(ctx, agentId, waitMs, { staleCutoffMs } = {}) {
         mergedBranch = check?.branch || '';
         expectedBranchTip = check?.expectedBranchTip || '';
         if (!mergedLatest && staleCutoffMs !== undefined && staleCutoffMs !== null) {
-          const stale = await staleSafeToRemove(present, staleCutoffMs).catch(() => null);
-          staleEligible = Boolean(stale?.eligible);
-          expectedBranchTip = stale?.expectedBranchTip || '';
+          staleInfo = await staleSafeToRemove(present, staleCutoffMs).catch(() => null);
+          staleEligible = Boolean(staleInfo?.eligible);
+          expectedBranchTip = staleInfo?.expectedBranchTip || '';
         }
       }
       if (mergedLatest || staleEligible) {
@@ -230,7 +230,15 @@ export async function tidy(ctx, agentId, waitMs, { staleCutoffMs } = {}) {
         const removedSpace = {
           ...present,
           removed: now(),
-          ...(mergedLatest ? { merged: true, mergedBranch: mergedBranch || undefined } : { stale: true }),
+          ...(mergedLatest
+            ? { merged: true, mergedBranch: mergedBranch || undefined }
+            : {
+                stale: true,
+                ...(staleInfo?.inCheckoutHead ? { staleInCheckout: true } : {}),
+                ...(staleInfo?.commit ? { staleCommit: staleInfo.commit } : {}),
+                ...(staleInfo?.refs?.length ? { staleRefs: staleInfo.refs } : {}),
+                ...(staleInfo?.squashMergedInto ? { staleSquashMergedInto: staleInfo.squashMergedInto } : {}),
+              }),
           ...(expectedBranchTip ? { branchTip: expectedBranchTip } : {}),
         };
         storeSpace(db, agentId, removedSpace);

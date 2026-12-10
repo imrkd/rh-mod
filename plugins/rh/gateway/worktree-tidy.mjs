@@ -235,6 +235,25 @@ export async function mergedIntoCheckoutHead(space) {
   return { eligible: true, branch: current.branch, expectedBranchTip };
 }
 
+async function refsContainingCommit(repo, commit, excludeBranch = '') {
+  const ownRef = excludeBranch ? 'refs/heads/' + excludeBranch : '';
+  const raw = await git(repo, [
+    'for-each-ref',
+    '--contains=' + commit,
+    '--format=%(refname)\t%(refname:short)\t%(symref)',
+    'refs/remotes',
+    'refs/heads',
+  ]).catch(() => '');
+  const refs = [];
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    const [full, short, symref] = line.split('\t');
+    if (!short || symref || full === ownRef) continue;
+    refs.push(short);
+  }
+  return refs;
+}
+
 // Native Claude Code `efa` + `to` + `mSc` + `Zn` stale cleanup:
 // an unlocked, clean worktree older than `cleanupPeriodDays` whose commits are all on a remote
 // (`rev-list HEAD --not --remotes` empty), or at/behind base, or squash-merged onto the default
@@ -256,11 +275,13 @@ export async function staleSafeToRemove(space, cutoffMs) {
     return { eligible: false, expectedBranchTip: '' };
   }
   const unpushed = (await git(space.worktree, ['rev-list', '--max-count=1', 'HEAD', '--not', '--remotes', '--']).catch(() => 'err')).trim();
-  const safe =
-    unpushed.length === 0 ||
-    (await commitsAhead(space.repo, space.head, wtHead)) === 0 ||
-    await squashMergedUpstreamGone(space.worktree, await defaultRemoteRef(space.repo));
-  if (!safe) return { eligible: false, expectedBranchTip: '' };
+  const onRemote = unpushed.length === 0;
+  const atOrBehindBase = !onRemote && (await commitsAhead(space.repo, space.head, wtHead)) === 0;
+  const defaultRemote = !onRemote && !atOrBehindBase ? await defaultRemoteRef(space.repo) : null;
+  const squashMerged = !onRemote && !atOrBehindBase && await squashMergedUpstreamGone(space.worktree, defaultRemote);
+  if (!onRemote && !atOrBehindBase && !squashMerged) {
+    return { eligible: false, expectedBranchTip: '' };
+  }
 
   let expectedBranchTip = '';
   if (space.branch) {
@@ -273,7 +294,18 @@ export async function staleSafeToRemove(space, cutoffMs) {
     }
     expectedBranchTip = tipNow;
   }
-  return { eligible: true, expectedBranchTip };
+
+  const currentHead = await checkoutHead(space.repo);
+  const inCheckoutHead = Boolean(currentHead?.head && await isAncestor(space.repo, wtHead, currentHead.head).catch(() => false));
+  const refs = inCheckoutHead ? [] : await refsContainingCommit(space.repo, wtHead, space.branch);
+  return {
+    eligible: true,
+    expectedBranchTip,
+    inCheckoutHead,
+    commit: wtHead,
+    refs,
+    squashMergedInto: squashMerged ? defaultRemote : '',
+  };
 }
 
 // Whether a worktree has zero commits ahead of base and a clean working tree (native `Wi`).
