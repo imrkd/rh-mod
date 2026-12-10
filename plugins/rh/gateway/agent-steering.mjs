@@ -13,7 +13,7 @@ import { hasReceipt } from './receipt-store.mjs';
 import { needed, requireFollowupState } from './agent-eligibility.mjs';
 import { agentView } from './agent-views.mjs';
 import { renameTask, submit } from './agent-assignment.mjs';
-import { pendingQuestion, queueInstruction, turnOwner, waitForInstruction } from './steering.mjs';
+import { isSecretQuestion, pendingQuestion, queueInstruction, turnOwner, waitForInstruction } from './steering.mjs';
 import { observedState as observed } from './turn-lifecycle.mjs';
 
 const now = () => Date.now();
@@ -53,9 +53,12 @@ function requireSteerableTurn(db, turn, session, { forTool = false } = {}) {
     throw Error(forTool
       ? 'This agent is waiting for a permission decision. Use review_agent_permission.'
       : 'This agent is waiting for a permission decision. Review the permission request first.');
-  if (pendingQuestion(db, turn.id))
+  const question = pendingQuestion(db, turn.id);
+  if (question)
     throw Error(forTool
-      ? 'This agent is waiting for an answer. Use answer_agent.'
+      ? isSecretQuestion(question)
+        ? 'This agent is waiting for a secret answer. Have the person answer it in the rh-mod Agents pane.'
+        : 'This agent is waiting for an answer. Use answer_agent.'
       : 'This agent is waiting for an answer. Answer its question first.');
 }
 

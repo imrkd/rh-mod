@@ -53,7 +53,7 @@ export const toolDefinitions = [
   ],
   [
     'answer_agent',
-    'Pass an answer to a waiting agent in the assigning chat. Answer from the assignment if it settles the question. Otherwise use AskUserQuestion, name the agent, and keep its options and descriptions. Do not decide for the person. Pass the request ID in question and one answer per individual question ID. Use review_agent_permission for permissions.',
+    'Pass an answer to a waiting agent in the assigning chat. Answer from the assignment if it settles the question. Otherwise use AskUserQuestion, name the agent, and keep its options and descriptions. Do not decide for the person. Pass the request ID in question and one answer per individual question ID. Never use this tool for secret questions; have the person answer those in the rh-mod Agents pane. Use review_agent_permission for permissions.',
     {
       question: { type: 'string', description: 'Top-level question request ID from the agent question notice (question.id, not an individual question ID).' },
       answers: {

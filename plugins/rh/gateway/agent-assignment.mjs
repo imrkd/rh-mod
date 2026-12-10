@@ -28,6 +28,7 @@ import { followupSessionRefusal, needed, requireFollowupState } from './agent-el
 import { agentView, batchAgents, waitForAgents } from './agent-views.mjs';
 import { builtins, installedHarnesses } from './installed.mjs';
 import { recheckSignedOutHarness } from './model-list.mjs';
+import { isSecretQuestion } from './steering.mjs';
 import { turnOwner } from './steering.mjs';
 import { startingPoint } from './worktrees.mjs';
 import { routeStep } from '../models.js';
@@ -298,7 +299,7 @@ export async function submit(ctx, action, input, expectedTurn) {
 function finishInline(db, batch, input, agents, project) {
   if (input.inlineResult && input.session) {
     for (const agent of agents) {
-      if (!agent.question) continue;
+      if (!agent.question || isSecretQuestion(agent.question)) continue;
       if (!claimInlineQuestion(db, agent.question.id, agent.turnId)) delete agent.question;
     }
   }

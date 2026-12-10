@@ -111,7 +111,7 @@ async function runTurn(ctx, row, origin) {
     longestSilence: (ms) => { longestSilenceMs = ms; },
     steering: (handler) => instructions.attach(handler),
     question: (questions, withdrawn) =>
-      askAgentQuestion(db, row.id, questions, AbortSignal.any([ctl.signal, withdrawn])),
+      askAgentQuestion(db, row.id, questions, AbortSignal.any([ctl.signal, withdrawn]), { home, record }),
     dispatching: () => record('dispatching', 'prompt', ''),
     hasAgentApproval: () => hasAgentApproval(db, permissionTarget(projectRoot, r, profile?.dir), row.id),
     permission: (spec, withdrawn) => awaitPermission(db, permissionTarget(projectRoot, r, profile?.dir), row.id, spec,

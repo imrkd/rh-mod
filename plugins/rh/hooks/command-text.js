@@ -5,6 +5,7 @@ import { agentTask } from './agent-row.js';
 import { agentRoute, modelLabel, pending } from './run-reading.js';
 import { bold, code } from './markdown.js';
 import { permissionHandle, permissionPrompt } from './permissions.js';
+import { isSecretQuestion } from './question-handoff.js';
 
 const oneLine = value => String(value || '').replace(/\s+/g, ' ').trim();
 
@@ -57,6 +58,10 @@ export function chatStatusText(
     }
     if (phase === 'answer') {
       const who = harnessDisplayName(agent.harness || agent.adapter || 'Agent');
+      if (agent.awaitingSecretAnswer || isSecretQuestion(agent.question)) {
+        lines.push(who + ' · ' + title + ' — Waiting for a secret answer.\nOpen the rh-mod Agents pane (' + fmtCode('/rh agents') + ') to answer.');
+        continue;
+      }
       const question = (agent.asks || agent.question?.questions?.map(q => q.question).join('\n\n') || '').trim();
       const head = who + ' · ' + title + (question ? ' — ' + question : '');
       const choices = agent.question?.questions?.length === 1

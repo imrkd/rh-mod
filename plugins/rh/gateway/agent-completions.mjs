@@ -62,7 +62,7 @@ export async function nextCompletion(ctx, { requests, seenPermissions = [], skip
     if (!finalOnly) for (const [i, row] of rows.entries()) {
       if (states[i] === 'running' && owner && owner === callerSession) {
         const question = pendingQuestion(db, row.id, true);
-        if (question) return { requestId, question };
+        if (question) return { requestId, agentId: row.agent, question };
       }
       if (skipPermissions === true || states[i] !== 'running' || (owner && owner !== callerSession)) continue;
       const pending = pendingPermissions(db, root, callerSession, row.id);

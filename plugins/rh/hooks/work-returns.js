@@ -3,7 +3,8 @@ import { toolAgentReference } from './run-reading.js';
 import { gateway } from './gateway.js';
 import { pending } from './run-reading.js';
 import { askPermission, permissionDialogOpen } from './permissions.js';
-import { questionHandoff } from './question-handoff.js';
+import { isSecretQuestion, questionHandoff, secretQuestionHandoff } from './question-handoff.js';
+import { openSecretAnswerPane } from './pane-navigation.js';
 import { syncAgentBlocks } from './blocked-notices.js';
 
 // The timer is a local optimization. SQLite holds the owning chat and the claim.
@@ -212,6 +213,20 @@ async function check($) {
       const {claimed} = await gateway($,'claim-question',{session,question:receipt.question.id});
       if (!claimed || await $.session.id() !== session) return;
       reportedQuestion = true;
+      if (isSecretQuestion(receipt.question)) {
+        await announceQuestion(
+          $,
+          session,
+          'An agent is waiting for a secret answer in the rh-mod pane.',
+          secretQuestionHandoff(receipt.question),
+        );
+        if (receipt.agentId) {
+          void openSecretAnswerPane($, session, receipt.agentId, receipt.question).catch(() =>
+            $.ui.toast('An agent needs a secret answer. Open /rh agents to answer in the pane.'),
+          );
+        }
+        return;
+      }
       await announceQuestion($, session, 'An agent has a question about its assignment.', questionHandoff(receipt.question));
       return;
     }

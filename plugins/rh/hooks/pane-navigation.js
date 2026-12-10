@@ -85,6 +85,7 @@ export function markPaneClosed() {
   cancelPendingPaneFallback();
   S.paneVisible = false;
   S.panePending = false;
+  S.agentDraft.answers = {};
   focusedElement = undefined;
   stopHomeSampling();
 }
@@ -204,6 +205,34 @@ export async function openAgent($, id, intent = '') {
     await sessionAction($, 'status', { agentId: id, latestOnly: true });
   showAgent($, known, intent);
   await loadAgent($, known.id, intent);
+}
+export async function openSecretAnswerPane($, session, agentId, question) {
+  if (!agentId) return false;
+  const known = [...S.agents, ...S.loopAgents].find((j) => j.id === agentId);
+  const current = {
+    id: agentId,
+    brief: question?.agent?.title || '',
+    summary: question?.agent?.title || '',
+    harness: question?.agent?.harness || '',
+    adapter: question?.agent?.harness || '',
+    model: question?.agent?.model || '',
+    inSession: true,
+    ...known,
+    state: 'running',
+    awaitingAnswer: true,
+    awaitingSecretAnswer: true,
+    asks: (question?.questions || []).map((q) => q.question).join('\n\n'),
+    question,
+  };
+  showAgent($, current, 'answer');
+  const opened = await openPane($, true);
+  if ((await $.session.id().catch(() => '')) !== session) return false;
+  if (opened.isPlaced) {
+    await loadAgent($, agentId, 'answer').catch(() => {});
+    return true;
+  }
+  $.ui.toast('An agent needs a secret answer. Open /rh agents to answer in the pane.');
+  return false;
 }
 export function permissionControls($, harness) {
   return managePermissions($, (session, request, id) => watchPermission($, session, request, id), harness);

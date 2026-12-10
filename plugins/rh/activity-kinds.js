@@ -12,6 +12,7 @@ export const activityKinds = {
   'permission-denied': 'Permission denied',
   'permission-closed': 'Request closed',
   'permission-error': 'Permission error',
+  'secret-answered': 'Secret answered',
   'agent-input-required': 'Input needed',
   failed: 'Agent failed',
   unknown: 'Outcome unconfirmed',

@@ -49,7 +49,7 @@ import { editedPaths, workSummary } from './agent-steps.mjs';
 import { gatewayCodeRevision } from './code-revision.mjs';
 import { ACTIVITY_RESPONSE_BYTES, activityMessageChunk, activityPage } from './observations.mjs';
 import { conversationRunRoot } from './project.mjs';
-import { instructionReceipts, pendingQuestion, turnOwner } from './steering.mjs';
+import { instructionReceipts, isSecretQuestion, pendingQuestion, turnOwner } from './steering.mjs';
 import { utf8Prefix } from './text-preview.mjs';
 import { observedState as observed, reconcileRunners, silenceMs } from './turn-lifecycle.mjs';
 import { revisionRetired } from './worktree-edits.mjs';
@@ -231,7 +231,11 @@ export function agentView(ctx, agentId, full = true, session = '', latestOnly = 
     ...(space ? { workspace: space.cwd } : {}),
     ...(partial?.text ? { partialOutput: partial.text, ...(partial.clipped ? { partialOutputTruncated: true } : {}) } : {}),
     ...(awaitingPermission ? { awaitingPermission: true, wants: permission.description } : {}),
-    ...(question ? { awaitingAnswer: true, asks: question.questions.map((q) => q.question).join('\n\n') } : {}),
+    ...(question ? {
+      awaitingAnswer: true,
+      ...(isSecretQuestion(question) ? { awaitingSecretAnswer: true } : {}),
+      asks: question.questions.map((q) => q.question).join('\n\n'),
+    } : {}),
     elapsedMs: elapsed(t),
     ...(silence ? { longestSilenceMs: silence.milliseconds } : {}),
     ...(gatewayRevision ? { gatewayRevision } : {}),
