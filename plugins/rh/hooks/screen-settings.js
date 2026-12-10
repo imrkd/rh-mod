@@ -1,7 +1,6 @@
 import { S } from './state.js';
 import { agentModelDisplayName, harnessDisplayName } from '../models.js';
 import { relativePath } from '../activity-labels.js';
-import { ruleSummary } from '../permission-rules.js';
 import { color } from './colors.js';
 import { ledger, innerWidth, MARGIN } from './ledger.js';
 import { openSettings, act, navigate, clearHistory, openHistory, consumeFocus, finishNamedAgentEdit, revokePermissionGrant, setNamedDraft } from './pane-navigation.js';
@@ -107,7 +106,7 @@ const defaultProfile = label => /^Default \S+ profile$/.test(label || '');
 // Which harness and profile a grant covers, and where. A folder inside the project is named from the project root.
 export function grantLine(grant, project) {
   const who = [...new Set([harnessDisplayName(grant.adapter), defaultProfile(grant.label) ? '' : grant.label].filter(Boolean))];
-  return [...who, ruleSummary(grant.rule), grant.project === project ? 'this project' : relativePath(grant.project, project)].join(' · ');
+  return [...who, 'every request', grant.project === project ? 'this project' : relativePath(grant.project, project)].join(' · ');
 }
 
 export function drawSettings($, ctx) {

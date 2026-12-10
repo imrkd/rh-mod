@@ -26,7 +26,7 @@ export const paneScenarios = {
       ],
       version: 2,
     },
-    permissionSettings: { project, session: 'sess-1', grants: [{ id: 'g1', project, adapter: 'Codex', label: 'Default Codex profile', rule: 'Bash(npm test:*)' }] },
+    permissionSettings: { project, session: 'sess-1', grants: [{ id: 'g1', project, adapter: 'Codex', label: 'Default Codex profile' }] },
   },
   account: { screen: 'account', claudeAccounts: [work], accountDraft: { account: work, name: 'Work' } },
   'account-current': { screen: 'account', currentAccountName: 'Personal', accountDraft: { current: true, name: 'Personal' } },

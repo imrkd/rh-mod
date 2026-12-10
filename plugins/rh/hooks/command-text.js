@@ -1,5 +1,4 @@
 import { canonicalHarnessName, harnessDisplayName } from '../models.js';
-import { ruleSummary } from '../permission-rules.js';
 import { agentHandles, byAttention } from './agent-handles.js';
 import { agentPhase, phaseLabel } from './agent-outcome.js';
 import { agentTask } from './agent-row.js';
@@ -91,8 +90,7 @@ export function permissionText({pending = [], grants = []}, handles, selected, m
       return (markdown ? '- ' : '') + permissionPrompt(p) + ' · ' + fallback;
     }).join('\n'));
   }
-  const approvals = grants.filter(matches).map(g =>
-    [harnessDisplayName(g.adapter), g.label, ruleSummary(g.rule), g.project].filter(Boolean));
+  const approvals = grants.filter(matches).map(g => [harnessDisplayName(g.adapter), g.label, g.project].filter(Boolean));
   if (approvals.length) {
     const head = markdown ? bold('Standing permissions') : 'Standing permissions';
     parts.push(head + '\n' + approvals.map(row => (markdown ? '- ' : '') + row.join(' · ')).join('\n'));

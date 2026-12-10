@@ -357,11 +357,11 @@ export async function runAntigravity(route, request, events, signal) {
     } else {
       const mode = await fileApprovalMode(call, workspaces, state.mode, thread, projectRoot);
       if (mode === 'native') state.nativeAsks.add(call.stepIdx);
-      else if (events.hasAgentApproval?.({ method: 'antigravity/tool', params: call })) decision = 'auto_approve';
+      else if (events.hasAgentApproval?.()) decision = 'auto_approve';
       else if (mode === 'default') {
         const description = permissionDescription(call);
         if (description && description.length <= 6000) {
-          const approved = await events.permission({ description, method: 'antigravity/tool', params: call }, pending);
+          const approved = await events.permission(description, pending);
           pending.throwIfAborted();
           decision = approved ? 'auto_approve' : 'deny';
           if (!approved) state.declined = description;
@@ -411,8 +411,7 @@ export async function runAntigravity(route, request, events, signal) {
       }
       if (reply) events.record?.('partial-answer', String(asks[0].step), result.response);
       for (const {action, description} of asks) {
-        if (!await events.permission({ description, method: 'antigravity/tool', params: action }))
-          throw Error('Permission denied for ' + description + '.');
+        if (!await events.permission(description)) throw Error('Permission denied for ' + description + '.');
         retry.push(action);
       }
       completed.push(...state.completed.filter(call => !repeatableReads.has(call.name)));

@@ -64,8 +64,8 @@ for (const [name, harness, route, model] of [
     }
     await project.call('permissions', {session});
     const grant = permissionTarget(project.root, {adapter:harness}, undefined, project.env);
-    project.database().prepare('INSERT INTO agent_project_approvals(id,project,adapter,profile,label,rule) VALUES(?,?,?,?,?,?)')
-      .run('fixture-standing-grant', project.root, grant.adapter, grant.profile, grant.label, 'Bash(git status:*)');
+    project.database().prepare('INSERT INTO agent_project_approvals VALUES(?,?,?,?,?)')
+      .run('fixture-standing-grant', project.root, grant.adapter, grant.profile, grant.label);
     const agent = await project.start('fixture:approval-live', {session, waitMs:0, route:{harness,model,workspace:'project'}});
     try {
       let log;

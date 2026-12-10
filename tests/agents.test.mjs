@@ -1158,7 +1158,7 @@ async function seedMessageTarget(root, dbFile, state, blocked) {
     if (blocked === 'lock')
       db.prepare('INSERT INTO store_locks VALUES(?,?,?)').run('worktree:' + id, process.pid, now);
     if (blocked === 'permission')
-      db.prepare('INSERT INTO agent_permissions(id,turn,description,decision) VALUES(?,?,?,NULL)').run('read-' + id, turn, 'Read');
+      db.prepare('INSERT INTO agent_permissions VALUES(?,?,?,NULL)').run('read-' + id, turn, 'Read');
     if (blocked === 'question')
       db.prepare('INSERT INTO agent_questions(id,turn,questions) VALUES(?,?,?)').run('question-' + id, turn, '[]');
     return { id, turn };
@@ -1413,7 +1413,7 @@ test('a chat sees and answers its agents after Claude changes into a project sub
     db.prepare("INSERT INTO receipt_owners VALUES(?,?,?)").run(project,request,owner);
     db.prepare("INSERT INTO chat_returns VALUES(?,'pending')").run(batch);
     db.prepare("INSERT INTO agent_permission_targets VALUES(?,?,?,?,?,0)").run(turn,project,harness,'profile',harness);
-    db.prepare("INSERT INTO agent_permissions(id,turn,description,decision) VALUES(?,?,?,NULL)").run(permission,turn,'Run check');
+    db.prepare("INSERT INTO agent_permissions VALUES(?,?,?,NULL)").run(permission,turn,'Run check');
     return {agent,batch,request,turn,permission};
   }
   const codex = await assignment(root,session,'Codex'), antigravity = await assignment(child,session,'agy');

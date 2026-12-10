@@ -51,7 +51,6 @@ export async function runCodexSession(route, request, events, signal) {
   const codexStarted = deferred();
   const messages = new Map(),
     completions = new Map(),
-    fileChanges = new Map(),
     codexResponses = new Set();
   const codexUsage = createCodexUsage(!request.thread, events);
   const evidence = skillProbe((kind, key, body) => events.record?.(kind, key, body));
@@ -71,7 +70,6 @@ export async function runCodexSession(route, request, events, signal) {
     isClosed,
     getSession: () => session,
     getTurn: () => turn,
-    getFileChangePaths: (id) => fileChanges.get(id),
   });
   const { handleRequest, cancelPermission, cancelPermissionsForTool, cancelAllPermissions } = requests;
   const belongsToTurn = (id) => Boolean(id && id === (turn || observedTurn));
@@ -105,10 +103,6 @@ export async function runCodexSession(route, request, events, signal) {
       }
       if (method === 'item/started' && p.item?.type === 'reasoning') events.steps?.thinking();
       if (method === 'item/started' && p.item?.id) {
-        if (p.item.type === 'fileChange') {
-          const paths = Array.isArray(p.item.changes) ? p.item.changes.map((c) => c?.path).filter(Boolean) : [];
-          fileChanges.set(p.item.id, paths);
-        }
         if (codexToolTypes.has(p.item.type)) events.toolOpened?.(p.item.id);
         events.steps?.started(p.item.id, codexStep(p.item, roots));
       }
@@ -117,10 +111,7 @@ export async function runCodexSession(route, request, events, signal) {
     if (method === 'turn/diff/updated' && id && (!turn || turn === id))
       events.steps?.edits(String(p.diff ?? '').trim() ? unifiedCounts(p.diff) : { added: 0, removed: 0 });
     if (method === 'item/completed' && belongsToTurn(id)) {
-      if (p.item?.id) {
-        fileChanges.delete(p.item.id);
-        cancelPermissionsForTool(p.item.id);
-      }
+      if (p.item?.id) cancelPermissionsForTool(p.item.id);
       if (p.item?.id && codexToolTypes.has(p.item.type)) events.toolFinished?.(p.item.id);
       evidence.codex(p.item);
       if (p.item?.id) events.steps?.finished(p.item.id, codexResult(p.item));

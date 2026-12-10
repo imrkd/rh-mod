@@ -68,7 +68,6 @@ export async function runAcpSession(route, request, events, signal, editorSettin
     isActive: () => active,
     isClosed,
     getSession: () => session,
-    getToolCall: (id) => toolCalls.get(id),
   });
   const { handleRequest, cancelPermission, cancelPermissionsForTool, cancelAllPermissions } = requests;
 

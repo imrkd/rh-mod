@@ -11,17 +11,9 @@ import { inspect, parseArgs } from 'node:util';
 import { PROJECT, command, localModels, useGateway, which } from './installed-clis.mjs';
 import { install } from './review-journey.mjs';
 import { openTerminal, sleep } from './support/terminal.mjs';
-import { alwaysAllowLabel } from '../plugins/rh/permission-rules.js';
 
 export const MODELS = { Claude: 'sonnet', Codex: 'gpt-6.2-sol', agy: 'Neon', OpenCode: 'rhfixture/review' };
-export const CHOICES = ['Allow once', 'Allow for this assignment', 'Deny'];
-const STANDING_RULES = { Claude: 'Read', Codex: 'Bash(cat:*)', agy: 'read_file', OpenCode: 'Read' };
-const harnessChoices = (harness) => [
-  'Allow once',
-  'Allow for this assignment',
-  alwaysAllowLabel(STANDING_RULES[harness]),
-  'Deny',
-];
+export const CHOICES = ['Allow once', 'Allow for this assignment', 'Always allow for this project', 'Deny'];
 const COLS = 160, ROWS = 46;
 const ENDED = ['done', 'failed', 'unknown', 'stopped'];
 
@@ -246,7 +238,6 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
   };
   const usageFor = (calls) => ({ input: 140 * calls, cached: 40 * calls, output: 25 * calls });
 
-  const expectedChoices = harnessChoices(harness);
   const assignment = async (choices, { denied = false, nativeError = null, standingDenial = false, nativeAllow = false, reopen = false } = {}) => {
     const expected = writeGuides(guides);
     let startingCalls = harness === 'agy' ? antigravityModelCalls() : 0;
@@ -254,7 +245,7 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
       const existing = new Set((await call('list')).map((agent) => agent.id));
       await ui.say(assign);
       const accepted = new Set();
-      const showsChoices = (shown) => expectedChoices.every((choice) => shown.includes(choice));
+      const showsChoices = (shown) => CHOICES.every((choice) => shown.includes(choice));
 
       // The requests still to be answered and the assignment's agent, once it exists.
       const state = async () => {
@@ -373,7 +364,7 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
         || (nativeAllow ? 'native allow' : 'new chat, remembered grant');
       console.log(`${harness}: ${result}`);
 
-      if (harness === 'agy' && choices.length === 2 && choices.every((choice, index) => choice === expectedChoices[index])) {
+      if (harness === 'agy' && choices.length === 2 && choices.every((choice, index) => choice === CHOICES[index])) {
         const nextEvidence = writeGuides(join(guides, 'east'));
         startingCalls = antigravityModelCalls();
         await ui.followUp(agent.id, 'fixture:permission-followup:agy fixture:permission-set:east');
@@ -408,7 +399,7 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
     (await call('permissions', { session: 'fixture' })).grants.some((grant) => grant.adapter === harness);
 
   if (followupOnly) {
-    await assignment(expectedChoices.slice(0, 2));
+    await assignment(CHOICES.slice(0, 2));
     return;
   }
   const antigravityConfig = join(env.HOME, '.gemini/antigravity-cli/settings.json');
@@ -424,8 +415,8 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
       restoreAntigravity();
     }
   }
-  await assignment(expectedChoices.slice(0, 2), { reopen: harness === 'Codex' });
-  await assignment([expectedChoices[2]]);
+  await assignment(CHOICES.slice(0, 2), { reopen: harness === 'Codex' });
+  await assignment([CHOICES[2]]);
   await assignment([]);
   if (harness === 'agy') {
     assert.ok(await hasStandingGrant());
@@ -475,7 +466,7 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
       restoreAntigravity();
     }
   }
-  await assignment([expectedChoices[3]], { denied: true });
+  await assignment([CHOICES[3]], { denied: true });
 }
 
 const USAGE = 'usage: installed-permission.mjs [-h] [--capture CAPTURE] [--followup-only] [harness ...]';
