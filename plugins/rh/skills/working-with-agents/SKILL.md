@@ -22,7 +22,7 @@ For a review or second opinion, pick a different model family from the author, C
 
 ## Brief and isolate
 
-Harnesses see no chat history. Write a standalone brief with the goal, decisions, scope, edit limits, checks and expected answer. For reviews, give the question and evidence, not the author's conclusion.
+Harnesses see no chat history. Write a standalone brief with the goal, decisions, scope, edit limits, checks and expected answer. Ask for findings in the reply; name an output file only when the file is the deliverable. For reviews, give the question and evidence, not the author's conclusion.
 
 Saved Claude account agents run headless and can do everything a normal session does except background shell commands, `Monitor`, and cron (the run ends with the turn), and rh-mod's own tools.
 
