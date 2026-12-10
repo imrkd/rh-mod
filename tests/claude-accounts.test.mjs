@@ -392,8 +392,8 @@ test('the engine UUID must match the verified payer, and a chat cannot retag its
   assert((await send(engineAccount)).accepted);
   await identity(main, 'employer');
   await loginRecord(main, 'employer');
-  assert.equal((await send(engineAccount,'one','measure')).accepted, false);
-  assert.equal((await send(engineAccount,'never-bound','measure')).accepted, false,
+  assert.deepEqual(await send(engineAccount,'one','measure'), {accepted:false, accountChanged:true});
+  assert.deepEqual(await send(engineAccount,'never-bound','measure'), {accepted:false},
     'an account UUID shared across organizations is not a binding');
   await identity(work, 'personal');
   const saved = await link(work, 'Old payer');
@@ -543,6 +543,23 @@ test('session.measure does not run a gateway query or renew observations if limi
   await Promise.allSettled(requests.map(r => r.reply));
   assert.equal(requests.length, 1);
   assert.deepEqual((await f.call('quota-reading')).readings.map(r => r.observedAt), first.readings.map(r => r.observedAt));
+  await endSessionAllowance($);
+});
+
+test('session.measure stops after the gateway reports the login changed', async () => {
+  const {$, requests, limits} = allowanceHost({main:'/fixture', root:'/fixture'}, {
+    call:async (_, body) => body.action === 'bind' ? {accepted:true, readings:[]}
+      : body.action === 'measure' ? {accepted:false, accountChanged:true} : {accepted:true},
+  });
+  measureAllowanceAtStart($);
+  for (let i = 0; i < 40 && !requests.length; i++) await delay(25);
+  await requests[0].reply;
+  for (const used of [30, 40]) {
+    measureAllowance($, {changed:['rateLimits'], rateLimits:limits.map(r => ({...r, percentUsed:used}))}, e => e);
+    for (let i = 0; i < 10; i++) await flushHook();
+    await Promise.allSettled(requests.map(r => r.reply));
+  }
+  assert.deepEqual(requests.map(r => r.body.action), ['bind', 'measure']);
   await endSessionAllowance($);
 });
 

@@ -541,8 +541,12 @@ export function accountRegistry(db, disabled, auth) {
         if (prior) return false;
         pruneRevocations();
         q('INSERT INTO claude_allowance_bindings VALUES(?,?,?,?,NULL)').run(publisher, session, dir, login.identity);
-      } else if (!owns(prior) || prior.identity !== login.identity) {
+      } else if (!owns(prior)) {
         return false;
+      } else if (prior.identity !== login.identity) {
+        // The chat bound one account and the CLI is now signed in as another.
+        // This binding can never accept again, so tell the chat to stop measuring.
+        return 'account changed';
       }
       if (incoming.length) {
         const stored = sample(login.identity), now = Date.now();
@@ -556,7 +560,7 @@ export function accountRegistry(db, disabled, auth) {
       }
       return true;
     });
-    if (!accepted) return {accepted};
+    if (accepted !== true) return {accepted:false, ...(accepted ? {accountChanged:true} : {})};
     const primary = {name:currentAccount};
     const siblings = q("SELECT * FROM claude_profiles WHERE identity=? AND state='ready'").all(login.identity)
       .filter(profile => !isDisabled(profile.id));

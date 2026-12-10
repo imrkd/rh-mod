@@ -28,6 +28,8 @@ async function publish($, current, action, identity, limits, observedAt, deadlin
   const result = await gateway($, 'claude-session-allowance', {
     action, session:current.id, publisher:current.publisher, identity, limits, observedAt,
   }, deadline, current.cwd);
+  // After a login switch this chat's binding is refused for good; stop measuring.
+  if (result.accountChanged) current.bound = false;
   if (!result.accepted || chat !== current) return false;
   current.snapshot = JSON.stringify(limits);
   acceptSessionAllowance($, current.id, result);
