@@ -316,26 +316,12 @@ ${waiter}
       }, {label:'native AgentRow with ' + detail});
     };
     const click = async label => {
-      let x, y;
-      await terminal.waitFor(async () => {
-        const screen = await terminal.visible();
-        y = screen.findIndex(line => line.includes(label));
-        if (y < 0) return;
-        // Use display columns, not string offsets, across a pane divider or emoji.
-        let row = '', columns = [];
-        for (let col = 0; col < terminal.cols; col++) {
-          const cell = await terminal.cell(col,y);
-          if (!cell || cell.getWidth() === 0) continue;
-          const chars = cell.getChars() || ' ';
-          columns.push(...Array(chars.length).fill(col));
-          row += chars;
-        }
-        x = columns[row.indexOf(label) + 1];
-        return true;
-      },{label:'visible control ' + label});
-      terminal.write(`\x1b[<0;${x+1};${y+1}M`);
+      let target;
+      await terminal.waitFor(async () => Boolean(target = await terminal.locate(label, 1)),
+        {label:'visible control ' + label});
+      terminal.write(`\x1b[<0;${target.x+1};${target.y+1}M`);
       await terminal.pump(90);
-      terminal.write(`\x1b[<0;${x+1};${y+1}m`);
+      terminal.write(`\x1b[<0;${target.x+1};${target.y+1}m`);
     };
     const fillPane = async (key,label,message) => {
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -427,7 +413,8 @@ ${waiter}
         assert.match(taskText(id),/fixture:steps/);
         if (typedAsk) {
           const loads = () => logText().match(/hooks module rh@rh-mod loaded/g)?.length ?? 0;
-          const before = loads();
+          const starts = () => logText().match(/hooks module rh@rh-mod session\.start settled/g)?.length ?? 0;
+          const before = loads(), beforeStarts = starts();
           // The engine keeps unchanged modules. Change only a fixture log so
           // this reload really replaces the hook that held the live address.
           const hook = join(ROOT,'plugins/rh/hooks/register.js');
@@ -436,7 +423,8 @@ ${waiter}
           writeFileSync(hook,original.replace('const started = startSession',
             "await $.ui.log('Carrier reload fixture', {to:'debug'});\n    const started = startSession"));
           await say('/reload-plugins');
-          await terminal.waitFor(() => loads() > before,{label:'the installed hooks reloaded'});
+          await terminal.waitFor(view => loads() > before && starts() > beforeStarts && view.includes('Reloaded:'),
+            {label:'the installed hooks reloaded and restored the session'});
           await captureAgentRow('carrier-reloaded',route,/\d+s/,title);
           assert.deepEqual(nativeAddresses(),[address]);
           await terminal.waitFor(() => Date.now() - launched > 34000,{label:'carrier past the progress-summary interval',timeoutMs:40000});
@@ -736,8 +724,9 @@ ${waiter}
         const hook = join(ROOT,'plugins/rh/hooks/register.js');
         const original = readFileSync(hook,'utf8');
         undoReload = () => writeFileSync(hook,original);
-        const loads = () => readFileSync(join(base,'native.log'),'utf8').match(/hooks module rh@rh-mod loaded/g)?.length ?? 0;
-        const initialLoads = loads();
+        const loads = () => logText().match(/hooks module rh@rh-mod loaded/g)?.length ?? 0;
+        const starts = () => logText().match(/hooks module rh@rh-mod session\.start settled/g)?.length ?? 0;
+        const initialLoads = loads(), initialStarts = starts();
         // Withhold the new catalogue so a later real resume is forced through the engine's fallback type.
         writeFileSync(hook,original
           .replace('types = registerAgentTypes($)', 'types = Promise.resolve()')
@@ -747,7 +736,8 @@ ${waiter}
   });
   interceptAgent(on);`));
         await say('/reload-plugins');
-        await terminal.waitFor(() => loads() > initialLoads,{label:'the live hooks were replaced',timeoutMs:10000});
+        await terminal.waitFor(view => loads() > initialLoads && starts() > initialStarts && view.includes('Reloaded:'),
+          {label:'the live hooks were replaced and restored the session',timeoutMs:10000});
         await twoRows('after-reload');
         await click(route + '  Start assignment');
         await terminal.waitFor(view => view.includes('‹ Agents') && view.includes(route),

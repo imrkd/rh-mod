@@ -72,6 +72,31 @@ export function openTerminal(file, args = [], { cwd, env, cols = 120, rows = 40,
       const buffer = screen.buffer.active;
       return buffer.getLine(buffer.viewportY + y)?.getCell(x);
     },
+    // Locate a visible label within one settled frame so live redraws cannot
+    // tear the row between finding its line and reading its display columns.
+    async locate(label, offset = 0) {
+      await settled();
+      const buffer = screen.buffer.active;
+      for (let y = 0; y < screen.rows; y++) {
+        const line = buffer.getLine(buffer.viewportY + y);
+        if (!line) continue;
+        let row = '';
+        const columns = [];
+        for (let col = 0; col < screen.cols; col++) {
+          const cell = line.getCell(col);
+          if (!cell || cell.getWidth() === 0) continue;
+          const chars = cell.getChars() || ' ';
+          columns.push(...Array(chars.length).fill(col));
+          row += chars;
+        }
+        const index = row.indexOf(label);
+        if (index >= 0) {
+          const pos = index + offset;
+          if (pos >= 0 && pos < columns.length) return { x: columns[pos], y };
+        }
+      }
+      return undefined;
+    },
     async waitFor(test, { timeoutMs = 30000, label = String(test) } = {}) {
       const until = Date.now() + timeoutMs;
       for (;;) {
