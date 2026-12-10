@@ -131,6 +131,58 @@ function waitBriefly(promise, signal, ms) {
   });
 }
 
+const activeStepWaitMs = 1000;
+
+function createTurnState() {
+  return {
+    session: null,
+    active: new Map(),
+    seen: new Map(),
+    completed: [],
+    nativeAsks: new Set(),
+    waiters: new Set(),
+    closed: false,
+  };
+}
+
+function settleActiveWaiters(turnState, endedStep) {
+  for (const waiter of [...turnState.waiters]) {
+    if (turnState.closed) waiter.done(undefined);
+    else if (turnState.session && turnState.session !== waiter.conversationId) waiter.done(undefined);
+    else if (turnState.active.has(waiter.stepIdx)) waiter.done(turnState.active.get(waiter.stepIdx));
+    else if (endedStep === waiter.stepIdx) waiter.done(undefined);
+  }
+}
+
+function waitForActiveStep(turnState, call, pending, expectedThread) {
+  if (!turnState || turnState.closed || turnState.seen.has(call.stepIdx)) return undefined;
+  if (expectedThread && expectedThread !== call.conversationId) return undefined;
+  if (turnState.session && turnState.session !== call.conversationId) return undefined;
+  const existing = turnState.active.get(call.stepIdx);
+  if (existing) return existing;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (step) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pending?.removeEventListener('abort', onAbort);
+      turnState.waiters.delete(waiter);
+      resolve(step);
+    };
+    const onAbort = () => done(undefined);
+    const waiter = { stepIdx: call.stepIdx, conversationId: call.conversationId, done };
+    const timer = setTimeout(() => done(undefined), activeStepWaitMs);
+    timer.unref();
+    if (pending?.aborted) {
+      done(undefined);
+      return;
+    }
+    pending?.addEventListener('abort', onAbort, { once: true });
+    turnState.waiters.add(waiter);
+  });
+}
+
 async function nativeTurn({args, cwd, model, thread, message, events, signal, state, priorUsage}) {
   const child = spawnHarness('agy', 'agy', [...args, ...(thread ? ['--conversation',thread] : [])],
     {cwd, stdio:['pipe','pipe','pipe']});
@@ -190,11 +242,14 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
           const step = item.step_index;
           events.steps?.started(step, antigravityStep(item, cwd), {ifMissing:true});
           events.steps?.outputOmitted(step, frame.bytes);
-          if (item.state === 'ACTIVE') events.toolOpened?.(step);
-          else if (item.state === 'DONE' || item.state === 'ERROR') {
+          if (item.state === 'ACTIVE') {
+            events.toolOpened?.(step);
+            settleActiveWaiters(state, step);
+          } else if (item.state === 'DONE' || item.state === 'ERROR') {
             events.toolFinished?.(step);
             events.steps?.finished(step, {failed:item.state === 'ERROR'});
             state.active.delete(step);
+            settleActiveWaiters(state, step);
             const observed = state.seen.get(step);
             if (item.state === 'DONE' && observed) state.completed.push(observed.call);
           } else {
@@ -228,12 +283,15 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
           (state.session && state.session !== item.conversation_id)) throw Error('Antigravity returned an unexpected conversation.');
       if (!accepted) {
         state.session = item.conversation_id;
+        settleActiveWaiters(state);
         events.thread(state.session, model, 'google');
         events.accepted?.();
         accepted = true;
       }
       if (data.event === 'result') {
         result = item;
+        state.closed = true;
+        settleActiveWaiters(state);
         events.harnessEnded?.();
         break;
       }
@@ -256,11 +314,15 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
         events.steps?.started(step, antigravityStep(item, cwd));
         if (item.state === 'ACTIVE') {
           events.toolOpened?.(step);
-          if (action) state.active.set(step, action);
+          if (action) {
+            state.active.set(step, action);
+            settleActiveWaiters(state);
+          }
         } else {
           events.toolFinished?.(step);
           events.steps?.finished(step, antigravityResult(item));
           state.active.delete(step);
+          settleActiveWaiters(state, step);
           const observed = state.seen.get(step);
           if (item.state === 'DONE' && observed) state.completed.push(observed.call);
           if (item.state === 'ERROR') {
@@ -319,6 +381,8 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
     const usage = thread ? [...modelUsage.values()] : [readUsage(result)];
     return {result, errors, needsPrompt, usage, asks:asks.length === skipped.length ? asks : []};
   } finally {
+    state.closed = true;
+    settleActiveWaiters(state);
     clearTimeout(startup);
     events.harnessEnded?.();
     signal.removeEventListener('abort', abort);
@@ -342,11 +406,15 @@ export async function runAntigravity(route, request, events, signal) {
   let usage = null;
   const zeroUsage = {input:0, cached:0, output:0};
   const onTool = async (call, pending, workspaces) => {
-    if (state?.declined) return 'deny';
-    const step = state?.active.get(call.stepIdx);
-    // Only the checked native child can supply the matching ACTIVE step on stdout.
-    if (state?.session !== call.conversationId || !matchesStep(step, call) ||
-        state.seen.has(call.stepIdx)) return continuing ? 'deny' : 'allow';
+    const turnState = state;
+    if (turnState?.declined) return 'deny';
+    // PreToolUse can arrive slightly before the matching ACTIVE step_update on
+    // stdout. Only the checked native child can supply that ACTIVE step.
+    const step = await waitForActiveStep(turnState, call, pending, thread);
+    pending?.throwIfAborted();
+    if (turnState?.declined) return 'deny';
+    if (turnState?.closed || turnState?.session !== call.conversationId || !matchesStep(step, call) ||
+        turnState.seen.has(call.stepIdx)) return continuing ? 'deny' : 'allow';
     let decision = 'allow';
     const index = retry.findIndex(action => sameAction(action, call));
     if (index >= 0) {
@@ -356,8 +424,8 @@ export async function runAntigravity(route, request, events, signal) {
       // A new model turn must not repeat work completed before a retry.
       decision = 'deny';
     } else {
-      const mode = await fileApprovalMode(call, workspaces, state.mode, thread, projectRoot);
-      if (mode === 'native') state.nativeAsks.add(call.stepIdx);
+      const mode = await fileApprovalMode(call, workspaces, turnState.mode, thread, projectRoot);
+      if (mode === 'native') turnState.nativeAsks.add(call.stepIdx);
       else if (events.hasAgentApproval?.()) decision = 'auto_approve';
       else if (mode === 'default') {
         const description = permissionDescription(call);
@@ -365,11 +433,11 @@ export async function runAntigravity(route, request, events, signal) {
           const approved = resolvePermissionResult(await events.permission(description, pending)).allowed;
           pending.throwIfAborted();
           decision = approved ? 'auto_approve' : 'deny';
-          if (!approved) state.declined = description;
+          if (!approved) turnState.declined = description;
         }
       }
     }
-    state.seen.set(call.stepIdx,{call, decision});
+    turnState.seen.set(call.stepIdx,{call, decision});
     return decision;
   };
   const steering = antigravitySteering(events);
@@ -383,7 +451,7 @@ export async function runAntigravity(route, request, events, signal) {
   }};
   try {
     for (;;) {
-      state = {session:null, active:new Map(), seen:new Map(), completed:[], nativeAsks:new Set()};
+      state = createTurnState();
       const turn = await nativeTurn({args, cwd, model, thread, message, events:nativeEvents, signal, state, priorUsage:usage || zeroUsage});
       steering.close();
       const {result, errors, needsPrompt, asks} = turn;
@@ -406,6 +474,26 @@ export async function runAntigravity(route, request, events, signal) {
           events.record?.('permission-denied', String(step), reason);
           return reason;
         });
+        const remaining = Array.isArray(result.denied_actions)
+          ? result.denied_actions.map(s => s?.action).filter(Boolean) : [];
+        for (const {action} of errors.values()) {
+          const i = remaining.indexOf(action?.name);
+          if (i >= 0) remaining.splice(i, 1);
+        }
+        if (remaining.length) {
+          // Antigravity occasionally reports a headless-denied step as DONE while
+          // still listing it in result.denied_actions. Recover the tool/target from seen.
+          for (const [step, seen] of [...state.seen].reverse()) {
+            if (errors.has(step)) continue;
+            const i = remaining.indexOf(seen.call.name);
+            if (i < 0) continue;
+            remaining.splice(i, 1);
+            const summary = (permissionDescription(seen.call)?.replace(/\n+/g, ' ') || seen.call.name).slice(0, 2000);
+            events.record?.('permission-denied', String(step), summary);
+            reasons.push(summary);
+          }
+          for (const action of remaining) reasons.push(action);
+        }
         const reason = [notice,...reasons].join(' ');
         if (!reply) throw Error(reason);
         return {reply:reason + '\n\n' + result.response, usage};

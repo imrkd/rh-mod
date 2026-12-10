@@ -1110,3 +1110,159 @@ test('runClaude still rejects an empty result that belongs to the prompt itself'
     /Claude did not confirm a session and answer\./,
   );
 });
+
+test('runAntigravity waits briefly for stdout ACTIVE step when PreToolUse arrives first', async (t) => {
+  const { dir, root, writeBin } = await isolatedEnv(t);
+  await mkdir(join(dir, '.gemini/antigravity-cli'), { recursive: true });
+  await mkdir(join(dir, '.gemini/config/projects'), { recursive: true });
+  await writeFile(join(dir, '.gemini/antigravity-cli/settings.json'), JSON.stringify({ modelProvider: 'gemini', permissions: { allow: ['read_file(*)'] } }));
+  await writeFile(join(dir, '.gemini/config/projects/default-cli-project.json'), JSON.stringify({ id: 'default-cli-project', name: 'CLI Project', projectResources: {} }));
+  const outsidePath = '/etc/rh-mod-antigravity-race-check.txt';
+  const decisionsFile = join(dir, 'hook-decisions.json');
+  await writeBin('agy', `
+    import { createInterface } from 'node:readline';
+    import { spawn } from 'node:child_process';
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const addDirIdx = process.argv.indexOf('--add-dir');
+    const hookDir = addDirIdx >= 0 ? process.argv[addDirIdx + 1] : null;
+    const hooks = JSON.parse(readFileSync(join(hookDir, '.agents', 'hooks.json'), 'utf8'));
+    const command = Object.values(hooks)[0].PreToolUse[0].hooks[0].command;
+    const runHook = (payload) => new Promise((ok, fail) => {
+      const child = spawn(command, { shell: true, cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('error', fail);
+      child.on('close', (code) => code === 0 ? ok(JSON.parse(out)) : fail(Error('hook exited ' + code)));
+      child.stdin.end(JSON.stringify(payload));
+    });
+    const conv = 'conv-race-1';
+    for await (const line of createInterface({ input: process.stdin })) {
+      JSON.parse(line);
+      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'request-review' } }));
+      // Fire PreToolUse BEFORE stdout emits the matching ACTIVE step_update (and before session is bound).
+      const hookPromise = runHook({
+        hookEventName: 'PreToolUse',
+        cwd: process.cwd(),
+        workspacePaths: [process.cwd(), hookDir],
+        conversationId: conv,
+        stepIdx: 4,
+        toolCall: { id: 'call-write', name: 'write_file', args: { Path: ${JSON.stringify(outsidePath)}, Content: 'attempted', Overwrite: true } },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: conv,
+          step_type: 'tool',
+          step_index: 4,
+          state: 'ACTIVE',
+          tool_name: 'write_file',
+          tool_info: { name: 'write_file', parameters: { Path: ${JSON.stringify(outsidePath)} } },
+        },
+      }));
+      const first = await hookPromise;
+      // An unrelated conversation's hook call must return immediately without prompting.
+      const t0 = Date.now();
+      const foreign = await runHook({
+        hookEventName: 'PreToolUse',
+        cwd: process.cwd(),
+        workspacePaths: [process.cwd(), hookDir],
+        conversationId: 'conv-other',
+        stepIdx: 5,
+        toolCall: { id: 'call-other', name: 'write_file', args: { Path: ${JSON.stringify(outsidePath)}, Content: 'other', Overwrite: true } },
+      });
+      const foreignMs = Date.now() - t0;
+      writeFileSync(${JSON.stringify(decisionsFile)}, JSON.stringify({ first, foreign, foreignMs }));
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: { conversation_id: conv, step_type: 'tool', step_index: 4, state: 'DONE', tool_name: 'write_file' },
+      }));
+      console.log(JSON.stringify({ event: 'result', result: { conversation_id: conv, status: 'SUCCESS', response: 'Done after race', usage: { input_tokens: 4, output_tokens: 2 } } }));
+      process.exit(0);
+    }
+  `);
+  const prompts = [];
+  const events = {
+    ...stubEvents(),
+    permission: async (description) => {
+      prompts.push(description);
+      return { allowed: true };
+    },
+  };
+  const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, new AbortController().signal);
+  assert.equal(out.reply, 'Done after race');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /write_file/);
+  assert.ok(prompts[0].includes(outsidePath), prompts[0]);
+  const recorded = JSON.parse(await readFile(decisionsFile, 'utf8'));
+  assert.deepEqual(recorded.first, { decision: 'auto_approve' });
+  assert.deepEqual(recorded.foreign, { decision: 'allow' });
+  assert.ok(recorded.foreignMs < 500, 'foreign conversation must not wait for the active-step timeout: ' + recorded.foreignMs);
+});
+
+test('runAntigravity names the denied tool and target when denied_actions arrives with a DONE step', async (t) => {
+  const { dir, root, writeBin } = await isolatedEnv(t);
+  await mkdir(join(dir, '.gemini/antigravity-cli'), { recursive: true });
+  await mkdir(join(dir, '.gemini/config/projects'), { recursive: true });
+  await writeFile(join(dir, '.gemini/antigravity-cli/settings.json'), JSON.stringify({ modelProvider: 'gemini', permissions: { allow: ['read_file(*)'], ask: ['write_file(*)'] } }));
+  await writeFile(join(dir, '.gemini/config/projects/default-cli-project.json'), JSON.stringify({ id: 'default-cli-project', name: 'CLI Project', projectResources: {} }));
+  const target = join(root, 'note.txt');
+  await writeBin('agy', `
+    import { createInterface } from 'node:readline';
+    import { spawn } from 'node:child_process';
+    import { readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const hookDir = process.argv[process.argv.indexOf('--add-dir') + 1];
+    const hooks = JSON.parse(readFileSync(join(hookDir, '.agents', 'hooks.json'), 'utf8'));
+    const command = Object.values(hooks)[0].PreToolUse[0].hooks[0].command;
+    const runHook = (payload) => new Promise((ok, fail) => {
+      const child = spawn(command, { shell: true, cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('error', fail);
+      child.on('close', (code) => code === 0 ? ok(JSON.parse(out)) : fail(Error('hook exited ' + code)));
+      child.stdin.end(JSON.stringify(payload));
+    });
+    const conv = 'conv-done-denied';
+    for await (const line of createInterface({ input: process.stdin })) {
+      JSON.parse(line);
+      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'request-review' } }));
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: conv, step_type: 'tool', step_index: 4, state: 'ACTIVE', tool_name: 'write_file',
+          tool_info: { name: 'write_file', parameters: { Path: ${JSON.stringify(target)} } },
+        },
+      }));
+      await runHook({
+        hookEventName: 'PreToolUse', cwd: process.cwd(), workspacePaths: [process.cwd(), hookDir],
+        conversationId: conv, stepIdx: 4,
+        toolCall: { id: 'call-write', name: 'write_file', args: { Path: ${JSON.stringify(target)}, Content: 'x', Overwrite: true } },
+      });
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: conv, step_type: 'tool', step_index: 4, state: 'DONE', tool_name: 'write_file',
+          tool_info: { name: 'write_file', parameters: { Path: ${JSON.stringify(target)} } },
+        },
+      }));
+      process.stderr.write('a tool required the "write_file" permission that headless mode cannot prompt for\\n');
+      console.log(JSON.stringify({
+        event: 'result',
+        result: { conversation_id: conv, status: 'SUCCESS', response: '', denied_actions: [{ action: 'write_file', display_name: 'Edit' }] },
+      }));
+      process.exit(0);
+    }
+  `);
+  const events = { ...stubEvents(), permission: async () => ({ allowed: true }) };
+  await assert.rejects(
+    runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, new AbortController().signal),
+    (err) => {
+      assert.ok(err.message.includes('approval in its own interface'), err.message);
+      assert.ok(err.message.includes('write_file') && err.message.includes(target), err.message);
+      return true;
+    },
+  );
+  assert.ok(events.log.some(([tag, kind, , body]) => tag === 'record' && kind === 'permission-denied' && typeof body === 'string' && body.includes('write_file') && body.includes(target)));
+});
