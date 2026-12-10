@@ -140,7 +140,7 @@ export function drawAgentRow($, event, next) {
     label:[task, route, question || agentStatus(agent)].filter(Boolean).join(', '),
     children:parts,
     onPress:() => navigate($, async () => {
-      showAgent($, agent);
+      showAgent($, agent, agent.awaitingAnswer ? 'answer' : '');
       await openPane($, true);
       await updateAgentView($);
     }),

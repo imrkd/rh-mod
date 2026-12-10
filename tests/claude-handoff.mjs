@@ -373,7 +373,7 @@ ${waiter}
     const reopenRunning = scenario === 'reopen-running';
     const follow = scenario === 'send-message' || sharedWorktree || paneFollow || reopen;
     const count = scenario === 'parallel' || follow ? 2 : 1;
-    const codex = asking || ['correction','pane-steer','reload-followup','reopen-running'].includes(scenario);
+    const codex = asking || scenario === 'question-secret' || ['correction','pane-steer','reload-followup','reopen-running'].includes(scenario);
     const reported = e => scenario === 'saved-claude' ?
       !e.agent && textOf(e).includes('reported: Saved Claude fixture answer') :
       textOf(e).startsWith(codex ? 'GPT-6.2-Sol reported:' : REPORT);
@@ -846,6 +846,46 @@ ${waiter}
           await terminal.pump(400); // The dialog binds its handler just after drawing.
           terminal.write('\r');
         }
+        if (scenario === 'question-secret') {
+          const secretValue = 'ghp_InstalledSecretToken42';
+          await terminal.waitFor('An agent is waiting for a secret answer in the rh-mod pane.',
+            { label:'secret question notice reaches the parent without question text' });
+          await terminal.waitFor(view => view.includes('‹ Agents') && view.includes('Enter the deployment token.') && view.includes('Type secret answer'),
+            { label:'secret answer pane opens automatically for the person' });
+          writeFileSync(join(base, 'secret-pane.txt'), await terminal.text());
+          await fillPane('answer-0', 'Type secret answer', secretValue);
+          await terminal.waitFor(() => events(audit).some(reported),
+            { label:'agent completes after secret answer is entered in pane', timeoutMs:30000 });
+          await terminal.waitFor('Secret answered', { label:'agent detail screen shows Secret answered' });
+          writeFileSync(join(base, 'secret-answered.txt'), await terminal.text());
+          assert.equal(turns()[0].reply, 'Authenticated with secret (' + secretValue.length + ' chars)');
+          const harnessResults = events(join(base, 'harness-events.jsonl')).filter(e => e.method === 'question-result');
+          assert.deepEqual(harnessResults.map(e => e.params), [{ answers: { token: { answers: [secretValue] } } }]);
+          // Secret value and question text never pass through Claude or answer_agent.
+          const auditRaw = readFileSync(audit, 'utf8');
+          assert.equal(auditRaw.includes(secretValue), false, 'Secret leaked into Claude API traffic');
+          assert.equal(auditRaw.includes('Enter the deployment token.'), false, 'Secret question text leaked to Claude');
+          assert.equal(events(audit).some(e => ['AskUserQuestion', 'mcp__rh__answer_agent'].includes(e.output?.name)), false);
+          // Secret never appears in Claude transcripts, debug logs, or activity.sqlite.
+          const sessionTranscripts = readdirSync(join(profile, 'projects'), { recursive: true })
+            .filter(name => name.endsWith('.jsonl'))
+            .map(name => readFileSync(join(profile, 'projects', name), 'utf8')).join('\n');
+          assert.equal(sessionTranscripts.includes(secretValue), false, 'Secret leaked into Claude transcript');
+          assert.equal(logText().includes(secretValue), false, 'Secret leaked into Claude debug log');
+          for (const suffix of ['', '-wal', '-shm']) {
+            if (existsSync(dbFile + suffix))
+              assert.equal(readFileSync(dbFile + suffix).includes(secretValue), false, 'Secret leaked into ' + dbFile + suffix);
+          }
+          const qRow = readActivity('SELECT answers, closed FROM agent_questions')[0];
+          assert.equal(qRow.closed, 1);
+          assert.equal(JSON.parse(qRow.answers).token.answered, true);
+          assert.equal(JSON.parse(qRow.answers).token.secret, true);
+          const obs = readActivity("SELECT kind, body FROM observations WHERE kind='secret-answered'");
+          assert.equal(obs.length, 1);
+          assert.equal(obs[0].body.includes(secretValue), false);
+          console.log('PASS · question-secret opens the pane directly, delivers only to Codex, and keeps the secret out of Claude, transcripts, logs, and SQLite.');
+          return;
+        }
         if (asking) {
           await terminal.waitFor('An agent has a question about its assignment.',{label:'harness question reaches the parent'});
           if (scenario === 'question-card') {
@@ -1153,7 +1193,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (const [working, scenario] of [[false,'single'],[true,'single'],[false,'parallel'],[false,'failed'],
       [false,'gateway-stop'],[false,'native-stop'],[false,'send-message'],[false,'correction'],[false,'long'],[false,'worktree'],
       [false,'saved-claude'],[false,'reopen-followup'],[false,'worktree-reopen'],[false,'native-ui-stop'],[false,'pane-followup'],
-      [false,'permission'],[false,'question'],[false,'question-card'],[false,'question-stop'],
+      [false,'permission'],[false,'question'],[false,'question-card'],[false,'question-stop'],[false,'question-secret'],
       [false,'typed-ask-carrier'],[false,'pane-reply-carrier'],[false,'message-agent-carrier'],[false,'launch-unlisted'],
       [false,'receipt-race'],[false,'progress-retry'],[false,'worktree-crash'],[false,'reload-followup'],[false,'watchdog'],
       [false,'monitor-busy'],[false,'worktree-rh-first'],[false,'slow-worktree'],[false,'reopen-running']]) {

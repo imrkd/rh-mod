@@ -1,7 +1,7 @@
 import { completionLabel, findModel, harnessDisplayName, agentModelDisplayName } from '../models.js';
 import { outcomeGlyph, outcomeLabel, outcomeState } from '../agent-status.js';
 import { tokenTotal } from './usage-format.js';
-import { questionGuidance } from './question-handoff.js';
+import { isSecretQuestion, questionGuidance, secretQuestionGuidance } from './question-handoff.js';
 export function carrier(j) {
   return j.account || harnessDisplayName(j.adapter || j.harness);
 }
@@ -87,7 +87,13 @@ export function compact(j, full = false) {
     ...(j.awaitingPermission ? { awaitingPermission:true, permission_action:'review_agent_permission' } : {}),
     turns: j.turnCount,
     ...(j.instructions?.length ? {instructions:j.instructions} : {}),
-    ...(j.question ? {question:j.question, question_action:questionGuidance} : {}),
+    ...(j.question
+      ? isSecretQuestion(j.question)
+        ? { awaitingSecretAnswer: true, question_action: secretQuestionGuidance }
+        : { question: j.question, question_action: questionGuidance }
+      : j.awaitingSecretAnswer
+        ? { awaitingSecretAnswer: true, question_action: secretQuestionGuidance }
+        : {}),
     elapsed_seconds: Math.floor((j.elapsedMs || 0) / 1000),
     ...(j.gatewayRevision ? {gateway_revision:j.gatewayRevision} : {}),
     ...(typeof j.gatewayCodeChanged === 'boolean' ? {gateway_code_changed:j.gatewayCodeChanged} : {}),

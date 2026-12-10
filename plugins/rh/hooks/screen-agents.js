@@ -3,6 +3,7 @@ import { color } from './colors.js';
 import { cells, clip, elapsed, wrapLines } from './meter.js';
 import { ledger, innerWidth, MARGIN } from './ledger.js';
 import { agentRoute } from './run-reading.js';
+import { isSecretQuestion } from './question-handoff.js';
 import { agentTask } from './agent-row.js';
 import { agentPhase, phaseGlyph, phaseLabel, finishedLine, ago } from './agent-outcome.js';
 import { agentHandles, byAttention, waiting } from './agent-handles.js';
@@ -20,12 +21,13 @@ function agentRow(agent, handle, now) {
   const phase = agentPhase(agent), mine = agent.inSession !== false;
   const active = phase === 'running' || waiting(agent);
   const status = phaseLabel(agent);
+  const secret = phase === 'answer' && Boolean(agent.awaitingSecretAnswer || isSecretQuestion(agent.question));
   const request = phase === 'answer'
     ? (agent.asks || agent.question?.questions?.map(q => q.question).join('\n\n') || '').trim()
     : oneLine(agent.wants);
   const block = waiting(agent) && (request ? (phase === 'answer' ? 'Asks: ' : 'Wants: ') + request : status);
   return {
-    id:agent.id, handle, phase, active, block, status,
+    id:agent.id, handle, phase, active, block, secret, status,
     glyph:phaseGlyph(agent), title:agentTask(agent), route:agentRoute(agent), shortRoute:agentRoute(agent, true),
     time:active ? (agent.elapsedMs > 0 ? elapsed(agent.elapsedMs) : '') : ago(now - (agent.ended || agent.created)),
     tokens:tokenTotal(agent.usageTotal, '?'),
@@ -173,7 +175,7 @@ export function agentsSummary(view, {markdown = false} = {}) {
   const waiting = view.active.filter(item => item.phase === 'answer' || item.phase === 'permission');
   const running = view.active.filter(item => item.phase === 'running');
   const formatRow = item => {
-    const detail = sentence(item);
+    const detail = item.secret ? 'Waiting for a secret answer (open /rh agents to answer in the pane)' : sentence(item);
     if (!markdown)
       return [item.glyph + ' ' + item.title, item.route, detail, item.time, item.handle].filter(Boolean).join(' · ');
     const head = '- ' + [item.glyph + ' ' + bold(item.title), code(item.handle), item.route, item.time].filter(Boolean).join(' · ');

@@ -392,3 +392,19 @@ test('/rh stop accepts the short handle printed by remote /rh when a finished ag
   assert.match((await runCommand(onlyDone.$, {args:'stop d7fc', origin:{kind:'bridge'}})).text, /ambiguous/);
   assert.match((await runCommand(onlyDone.$, {args:'stop d7fc1', origin:{kind:'bridge'}})).text, /First done.*Done\./);
 });
+
+test('bridged /rh skips secret questions instead of prompting or echoing answers in chat', async () => {
+  const route = {harness:'Codex',adapter:'Codex',model:'gpt-6.2-sol',inSession:true};
+  const secretAgent = {
+    ...route, id:'sec99999', brief:'Deploy release', state:'running',
+    awaitingAnswer:true, awaitingSecretAnswer:true, asks:'Enter the API key',
+    question:{id:'q-sec', questions:[{id:'key', question:'Enter the API key', isSecret:true, options:[{label:'Key A'}, {label:'Key B'}]}]},
+    created:20,
+  };
+  const {$, asks} = fixture({surfaces:['terminal'], forbidOpen:true, customAgents:[secretAgent]});
+  const result = await runCommand($, {args:'', origin:{kind:'bridge'}});
+  assert.equal(asks.length, 0, 'never opens a chat chooser for a secret question');
+  assert.match(result.text, /Waiting for a secret answer/i);
+  assert.match(result.text, /\/rh agents/);
+  assert.doesNotMatch(result.text, /Enter the API key|Reply in chat to answer/);
+});

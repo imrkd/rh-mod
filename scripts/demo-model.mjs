@@ -375,11 +375,11 @@ function parent(body) {
       (model?.startsWith('glm') || model?.endsWith('/glm-5.3') ? 'glm-5-3' : '');
     const type = alias || (agent.harness + '-' + agent.model).toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const fixture = {failed:'fixture:failed-agent',permission:'fixture:permission',question:'fixture:question',
-      'question-card':'fixture:question-card','question-stop':'fixture:question',
+      'question-card':'fixture:question-card','question-stop':'fixture:question','question-secret':'fixture:question-secret',
       watchdog:'fixture:steps','worktree-crash':'fixture:steps'}[handoff];
     const sharedWorktree = ['worktree','worktree-rh-first','slow-worktree'].includes(handoff);
     const assignment = sharedWorktree ? 'Leave a note in your worktree.' : words;
-    const launch = startAgent(['correction','question','question-card','question-stop','pane-steer'].includes(handoff) ? 'sol' : handoff === 'saved-claude' ? 'work-claude-sonnet' : type, assignment + (fixture ? ' ' + fixture :
+    const launch = startAgent(['correction','question','question-card','question-stop','question-secret','pane-steer'].includes(handoff) ? 'sol' : handoff === 'saved-claude' ? 'work-claude-sonnet' : type, assignment + (fixture ? ' ' + fixture :
       ['gateway-stop','native-stop','native-ui-stop','pane-stop','discard-running','correction','pane-steer'].includes(handoff) ? ' keep waiting' : ''),
       'Start assignment', {effort:agent.effort,worktree:sharedWorktree || ['worktree-reopen','worktree-crash','discard-running'].includes(handoff)});
     if (handoff === 'parallel') return [launch,startAgent('glm-5-3','Check the other caller in parallel.','Second assignment')];

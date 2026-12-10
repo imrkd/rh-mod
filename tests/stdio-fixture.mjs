@@ -209,6 +209,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (m.id === 'question' && !m.method) {
     appendFileSync(log, JSON.stringify({harness,method:'question-result',params:m.result}) + '\n');
+    const secretAnswer = m.result?.answers?.token?.answers?.[0];
+    if (secretAnswer !== undefined) {
+      notify('turn/completed',{threadId:session,turn:{id:turn,status:'completed',items:[{type:'agentMessage',phase:'final_answer',text:'Authenticated with secret (' + secretAnswer.length + ' chars)'}]}});
+      continue;
+    }
     const answer = m.result?.answers?.format?.answers?.[0];
     notify('turn/completed',{threadId:session,turn:{id:turn,status:'completed',items:[{type:'agentMessage',phase:'final_answer',text:'Agent used ' + answer}]}});
     continue;
@@ -274,12 +279,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (p.input[0].text.includes('fixture:question')) {
+      const secret = p.input[0].text.includes('fixture:question-secret');
       const withOptions = p.input[0].text.includes('fixture:question-options');
       const card = p.input[0].text.includes('fixture:question-card');
       const large = p.input[0].text.includes('fixture:question-large');
       const options = ['Markdown','Plain text','HTML',...(large ? ['PDF','JSON'] : [])].map(label =>
         ({label,description:'Use ' + label + ' for the release note.'}));
-      const questions = withOptions || large || card ? [
+      const questions = secret ? [
+        {id:'token',header:'Token',question:'Enter the deployment token.',isOther:false,isSecret:true,options:null},
+      ] : withOptions || large || card ? [
         {id:'format',header:'Format',question:'What format should I use?',isOther:large,isSecret:false,options},
         ...(card ? [] : [{id:'section',header:'Section',question:'Which release section should this go under?\n' +
           (large ? 'Keep the release note with the rest of the changes. '.repeat(8) + 'Use the exact section title.' : 'Give the exact title.'),

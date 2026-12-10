@@ -104,7 +104,12 @@ export function agentView(agent, events = [], total = events.length, now = Date.
     // The gateway delivers a correction only to a live turn on these harnesses.
     steerable: phase === 'running' && agent.state === 'running' && ['Codex', 'OpenCode', 'agy'].includes(agent.adapter || agent.harness),
     question: phase === 'answer' && agent.question?.questions?.length
-      ? { id: agent.question.id, items: agent.question.questions.map(q => ({ id: q.id, text: q.question })) } : null,
+      ? {
+          id: agent.question.id,
+          isSecret: agent.question.questions.some(q => q.isSecret === true),
+          items: agent.question.questions.map(q => ({ id: q.id, text: q.question, isSecret: q.isSecret === true })),
+        }
+      : null,
     wants: phase === 'permission' ? oneLine(agent.wants) : '',
     now: phase === 'running' ? { label: doing, since: running && running.body.slice(0, 240) === doing ? elapsed(now - running.at) : '' } : null,
     reply: active ? '' : String(last?.reply || '').trim(),
@@ -182,6 +187,7 @@ export function agentPane(ui, view, actions, { width: paneWidth = 58, surface = 
   }
   if (view.phase === 'answer')
     children.push(block(
+      view.question?.isSecret && text('Secret answer — sent directly to the agent, never shared with Claude or stored.', { color: color.dim, wrap: 'wrap' }),
       view.question ? view.question.items.flatMap((item, i) => [
         text('“' + item.text + '”', { color: color.body, wrap: 'wrap' }),
         fields.answers?.[i],
@@ -309,7 +315,8 @@ export function agentPane(ui, view, actions, { width: paneWidth = 58, surface = 
 export function agentFields(view, field, draft, handlers, focusAnswer = false) {
   return {
     answers: view.phase === 'answer' && view.ownedHere && view.question
-      ? view.question.items.map((item, i, items) => field('answer-' + i, 'Answer', 'Type your answer', draft.answers[item.id] || '',
+      ? view.question.items.map((item, i, items) => field('answer-' + i, item.isSecret ? 'Secret' : 'Answer',
+          item.isSecret ? 'Type secret answer' : 'Type your answer', draft.answers[item.id] || '',
           (v) => { draft.answers[item.id] = v; }, i === items.length - 1 ? handlers.answer : undefined,
           { ...(items.length === 1 ? { submitLabel: 'send' } : {}), ...(focusAnswer && i === 0 ? { autoFocus: true } : {}) }))
       : null,
@@ -325,12 +332,14 @@ export function agentFields(view, field, draft, handlers, focusAnswer = false) {
 async function sendAnswer($, view) {
   const answers = view.question.items.map(item => ({ id: item.id, answer: (S.agentDraft.answers[item.id] || '').trim() }));
   if (answers.some(item => !item.answer)) throw Error(answers.length > 1 ? 'Answer each question.' : 'Type an answer.');
-  // The path the answer_agent tool takes, so the agent cannot tell who answered.
-  await sessionAction($, 'answer-agent', { question: view.question.id, answers });
+  const secret = view.question.isSecret === true;
+  if (secret) S.agentDraft.answers = {};
+  // Secret answers bypass answer_agent and SQLite, going straight to the runner's in-memory channel.
+  await sessionAction($, secret ? 'answer-secret' : 'answer-agent', { question: view.question.id, answers });
   S.agentDraft.answers = {};
   consumeFocus('answer-0');
   await refresh($);
-  setNotice('Answer sent to ' + view.carrier + '.');
+  setNotice(secret ? 'Secret answer sent to ' + view.carrier + ' (not stored).' : 'Answer sent to ' + view.carrier + '.');
 }
 async function sendSteer($, view) {
   const message = S.agentDraft.steer.trim();

@@ -1556,3 +1556,81 @@ test('retrying a follow-up from a parent workspace after clearing a descendant p
   await call('project-history', { confirm: preview.token }, child);
   await assert.rejects(call('followup', follow), /The history for that request was cleared\./);
 });
+
+test('a secret question refuses answer-agent, delivers directly via answer-secret, and never stores the secret', async t => {
+  const { call, events, dbFile } = await withFixture(t);
+  const store = dirname(dbFile);
+  const route = { harness: 'Codex', model: 'test', workspace: 'project' };
+  const secretValue = 'ghp_SecretTokenValue987654321XYZ';
+  const [agent] = await call('start', {
+    route,
+    message: 'fixture:question-secret',
+    session: 'owner',
+    requestId: 'needs-secret',
+    waitMs: 3000,
+  });
+  assert.equal(agent.state, 'running');
+  const receipt = await call('completion', { requests: ['needs-secret'], session: 'owner' });
+  assert.equal(receipt.agentId, agent.id);
+  assert.equal(receipt.question.questions[0].isSecret, true);
+  assert.equal(receipt.question.questions[0].id, 'token');
+  const listed = (await call('list', { session: 'owner', scope: 'pane' })).find((row) => row.id === agent.id);
+  assert.equal(listed.awaitingAnswer, true);
+  assert.equal(listed.awaitingSecretAnswer, true);
+
+  // Claude's answer_agent path must refuse secret questions and point to the pane.
+  await assert.rejects(
+    call('answer-agent', { session: 'owner', question: receipt.question.id, answers: [{ id: 'token', answer: secretValue }] }),
+    /secret.*pane/i,
+  );
+  // Steering a turn waiting on a secret question must not tell Claude to use answer_agent.
+  await assert.rejects(
+    call('message-agent', { session: 'owner', agentId: agent.id, message: 'Continue' }),
+    /secret.*pane/i,
+  );
+  // Wrong session cannot answer via answer-secret either.
+  await assert.rejects(
+    call('answer-secret', { session: 'other', question: receipt.question.id, answers: [{ id: 'token', answer: secretValue }] }),
+    /conversation/,
+  );
+
+  // Direct pane channel delivers the secret to Codex without writing it to SQLite.
+  assert.equal(
+    (await call('answer-secret', { session: 'owner', question: receipt.question.id, answers: [{ id: 'token', answer: secretValue }] })).answered,
+    true,
+  );
+  await assert.rejects(
+    call('answer-secret', { session: 'owner', question: receipt.question.id, answers: [{ id: 'token', answer: secretValue }] }),
+    /already has an answer|no longer waiting/,
+  );
+
+  const finished = await call('status', { agentId: agent.id, session: 'owner', waitMs: 3000 });
+  assert.equal(finished.state, 'done', finished.error);
+  assert.equal(finished.turns[0].reply, 'Authenticated with secret (' + secretValue.length + ' chars)');
+
+  // Harness received the exact secret value.
+  const sent = (await events()).filter((e) => e.method === 'question-result');
+  assert.deepEqual(sent.map((e) => e.params), [{ answers: { token: { answers: [secretValue] } } }]);
+
+  // The activity store (SQLite main file and WAL) must never contain the secret value.
+  for (const suffix of ['', '-wal', '-shm']) {
+    const file = join(store, 'activity.sqlite' + suffix);
+    const raw = await readFile(file).catch(() => null);
+    if (raw) assert.equal(raw.includes(secretValue), false, 'Secret leaked into ' + file);
+  }
+  const db = new DatabaseSync(join(store, 'activity.sqlite'));
+  t.after(() => db.close());
+  const qRow = db.prepare('SELECT answers, closed FROM agent_questions WHERE id=?').get(receipt.question.id);
+  assert.equal(qRow.closed, 1);
+  assert.ok(qRow.answers && !qRow.answers.includes(secretValue), 'Question record marks answered without value: ' + qRow.answers);
+  assert.equal(JSON.parse(qRow.answers).token.answered, true);
+  assert.equal(JSON.parse(qRow.answers).token.secret, true);
+
+  // Activity events show the secret as answered without revealing its value.
+  const act = await call('activity', { run: agent.run, agentId: agent.id, session: 'owner' });
+  assert.ok(act.events.some((e) => e.kind === 'secret-answered'), JSON.stringify(act.events));
+  assert.equal(JSON.stringify(act).includes(secretValue), false);
+
+  // Ephemeral secret channel file is cleaned up after delivery.
+  await assert.rejects(readFile(join(store, 'secret-channels', receipt.question.id + '.json')), { code: 'ENOENT' });
+});

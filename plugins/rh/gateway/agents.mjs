@@ -43,7 +43,7 @@ import { priceCatalog, schedulePriceRefresh } from './model-prices.mjs';
 import { scoreCatalog, scheduleScoreRefresh } from './model-scores.mjs';
 import { conversationRunRoot, projectUsage, projectView } from './project.mjs';
 import { quotaReadings } from './quota-readings.mjs';
-import { answerAgent } from './steering.mjs';
+import { answerAgent, answerSecret } from './steering.mjs';
 import { storeLocks } from './store-locks.mjs';
 import { reconcileRunners } from './turn-lifecycle.mjs';
 
@@ -181,6 +181,7 @@ async function run(action, input) {
   if (action === 'message-agent') return messageAgent(ctx, input);
   if (action === 'claim-question') return claimQuestion(ctx, input);
   if (action === 'answer-agent') return answerAgent(db, root, input);
+  if (action === 'answer-secret') return answerSecret(ctx, input);
   if (action === 'stop') return stop(ctx, input.agentId, input.session, input.expectedTurn);
   if (action === 'discard') return discard(ctx, input);
   if (action === 'start' || action === 'followup') return submit(ctx, action, input);

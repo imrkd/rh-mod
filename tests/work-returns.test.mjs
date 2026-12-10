@@ -305,6 +305,66 @@ test('agent questions deliver via Monitor task-notification context and never ap
   await timers.shift()();
 });
 
+test('secret agent questions withhold question text from Claude and open the pane answer screen directly', async () => {
+  forgetReturns('owner');
+  const timers = [], reports = [], opens = [], ops = [];
+  const question = {
+    id: 'q-secret-1',
+    agent: { title: 'Deploy release', harness: 'Codex', model: 'test' },
+    questions: [{ id: 'token', header: 'Token', question: 'Enter the production deploy token', isSecret: true, options: [], multiSelect: false, acceptsFreeText: true }],
+  };
+  let claimed = false;
+  const $ = {
+    plugin: { root: '/fixture' },
+    session: {
+      root: async () => '/fixture',
+      id: async () => 'owner',
+      append: async () => assert.fail('Secret questions must never be appended as user messages'),
+    },
+    prompt: {
+      submit: async () => assert.fail('Secret questions must not call prompt.submit directly'),
+    },
+    clock: { after: timerQueue(timers), every: () => ({ cancel() {} }) },
+    ui: {
+      invalidate() {},
+      toast() {},
+      open: async (opts) => {
+        opens.push(opts);
+        return { isPlaced: true };
+      },
+    },
+    process: {
+      run: async (argv, { stdin }) => {
+        const op = argv.at(-1), body = JSON.parse(stdin);
+        ops.push({ op, body });
+        if (op === 'completion') return { exitCode: 0, stdout: JSON.stringify(claimed ? null : { requestId: body.requests[0], agentId: 'secret-agent-1', question }) };
+        if (op === 'claim-question') { claimed = true; return { exitCode: 0, stdout: JSON.stringify({ claimed: true }) }; }
+        if (op === 'agent-blocks') return { exitCode: 0, stdout: JSON.stringify({ pending: [], resolved: [], withdrawn: [], open: false }) };
+        if (op === 'activity') return { exitCode: 0, stdout: JSON.stringify({ run: 'secret-agent-1', total: 0, events: [], turns: [], agent: { id: 'secret-agent-1', state: 'running', awaitingAnswer: true, awaitingSecretAnswer: true, question } }) };
+        throw Error('Unexpected gateway op: ' + op);
+      },
+    },
+  };
+  const deliver = nativeTasks($, reports);
+  watchReturn($, 'owner', 'req-secret', [{ state: 'running' }]);
+  await timers.shift()();
+  await deliverNativeTasks(deliver, timers);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].description, 'Agent question');
+  const fullText = reports[0].text;
+  assert.match(fullText, /secret question/i);
+  assert.match(fullText, /pane/i);
+  assert.doesNotMatch(fullText, /Enter the production deploy token/);
+  assert.doesNotMatch(fullText, /AskUserQuestion/);
+  assert.equal(opens.length, 1, 'opens the rh-mod pane directly for the person');
+  assert.equal(opens[0].id, 'rh-agents');
+  assert.equal(opens[0].focus, true);
+  assert.equal(ops.some((x) => x.op === 'answer-agent'), false);
+  forgetReturns('owner');
+});
+
 test('a truncated permission over 6,000 characters says part is hidden and offers only Deny and Allow once', async () => {
   const calls = [], dialogs = [];
   let choice;

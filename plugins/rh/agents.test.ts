@@ -459,3 +459,114 @@ test('T2-24: desktop Agent submit buttons, Discard error tone, wide terminal fai
   const openEarlier = agentsPane(ui, wideAgents, nothing, { width: 120, surface: 'terminal', showEarlier: true });
   expect(findKey(openEarlier, 'earlier-agents')?.props?.label).toBe('Hide earlier project work ‹');
 });
+
+test('secret questions submit via answer-secret, never touch answer-agent, and show Secret answered in agent detail', async ($, on) => {
+  mock.store(on);
+  mock.clock(on);
+  on('session.id', () => ({ value: 'secret-chat' }));
+  on('session.root', () => ({ value: '/test/project' }));
+  on('session.surfaces', () => ({ value: ['terminal'] }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  const secretValue = 'tok_live_secret_987654321';
+  const secretQuestion = {
+    id: 'q-secret',
+    agent: { title: 'Deploy release', harness: 'Codex', model: 'gpt-6.2-sol' },
+    questions: [{ id: 'token', header: 'Token', question: 'Enter the deployment token', isSecret: true, options: [], multiSelect: false, acceptsFreeText: true }],
+  };
+  let answered = false;
+  const calls: { op: string; body: any }[] = [];
+  on('process.run', (_, e) => {
+    const op = e.argv.at(-1);
+    const body = JSON.parse(e.init.stdin || '{}');
+    calls.push({ op, body });
+    const agent = {
+      ...codex,
+      id: 'sec1',
+      run: 'r-sec',
+      brief: 'Deploy release',
+      summary: 'Deploy release',
+      state: 'running',
+      inSession: true,
+      elapsedMs: 12000,
+      ...(answered
+        ? { awaitingAnswer: false, awaitingSecretAnswer: false, activity: 'Deploying' }
+        : { awaitingAnswer: true, awaitingSecretAnswer: true, asks: secretQuestion.questions[0].question }),
+    };
+    if (op === 'answer-secret') {
+      answered = true;
+      return { value: { exitCode: 0, stdout: JSON.stringify({ answered: true }), stderr: '' } };
+    }
+    if (op === 'answer-agent') {
+      return {
+        value: {
+          exitCode: 1,
+          stdout: '',
+          stderr: 'This agent is waiting on a secret question. Do not pass secrets through answer_agent; have the person answer it in the rh-mod Agents pane.',
+        },
+      };
+    }
+    const value = op === 'catalog' ? { harnesses: [{ name: 'Codex', found: true }] }
+      : op === 'list' || op === 'active-loop' ? [agent]
+      : op === 'status' ? { ...agent, ...(answered ? {} : { question: secretQuestion }), turns: [{ turnId: 1, reply: '', state: 'running' }] }
+      : op === 'activity' ? {
+          agent: { ...agent, ...(answered ? {} : { question: secretQuestion }), turns: [{ turnId: 1, reply: '', state: 'running' }] },
+          events: answered ? [{ id: '1/secret-answered/q-secret', turnId: 1, kind: 'secret-answered', at: now, body: 'Secret answered in the pane (value not stored).' }] : [],
+          turns: [],
+          total: answered ? 1 : 0,
+          summary: { steps: 0, actions: {} },
+        }
+      : op === 'completion' ? null : [];
+    return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
+  });
+
+  // Activity tool for Claude must never leak the secret question text.
+  const statusRes = JSON.parse((await $.tool.call({ tool: 'mcp__rh__activity', agent_id: 'sec1' })).result);
+  expect(statusRes.awaitingSecretAnswer).toBe(true);
+  expect(statusRes.question).toBeUndefined();
+  expect(JSON.stringify(statusRes)).not.toContain('Enter the deployment token');
+
+  // Claude calling answer_agent for a secret question gets refused.
+  const refused = await $.tool.call({
+    tool: 'mcp__rh__answer_agent',
+    question: 'q-secret',
+    answers: [{ id: 'token', answer: 'guess' }],
+  });
+  expect(refused.isError).toBe(true);
+  expect(refused.result).toMatch(/secret.*pane/i);
+
+  // Open the Agents pane and click Answer ›.
+  await $.command.run({ command: 'rh', args: 'agents' });
+  const pane = await $.ui.mount({
+    plugin: 'rh',
+    component: 'Pane',
+    surface: 'terminal',
+    requestId: 'rh-agents',
+    viewport: { columns: 118, rows: 50 },
+    props: { title: 'rh-mod', isFocused: true, bodyColumns: 58, placement: 'dock', scroll: { offset: 0, bodyRows: 46 }, view: {} },
+  });
+  const read = async () => renderText(await pane.drawn(), 58).map(line => line.replace(/^ /, ''));
+  await pane.press({ key: 'answer-sec1' });
+  let text = (await read()).join('\n');
+  expect(text).toContain('Enter the deployment token');
+  expect(text).toMatch(/never shared\s+with Claude or stored/i);
+  const input = await pane.find({ type: 'Input', key: 'answer-0' });
+  expect(input.props.label).toBe('Secret');
+  expect(input.props.autoFocus).toBe(true);
+
+  // Submit secret answer in pane: must go to answer-secret, never answer-agent.
+  const beforeSubmit = calls.length;
+  await pane.input({ key: 'answer-0', text: secretValue, kind: 'submit' });
+  const submitCalls = calls.slice(beforeSubmit);
+  expect(submitCalls.some(c => c.op === 'answer-agent')).toBe(false);
+  expect(submitCalls.find(c => c.op === 'answer-secret')?.body).toEqual({
+    question: 'q-secret',
+    answers: [{ id: 'token', answer: secretValue }],
+    session: 'secret-chat',
+  });
+
+  // Agent detail screen shows Secret answered and never shows the secret value.
+  text = (await read()).join('\n');
+  expect(text).toContain('Secret answered');
+  expect(text).not.toContain(secretValue);
+  await pane.unmount();
+});

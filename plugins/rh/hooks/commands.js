@@ -13,6 +13,7 @@ import { agentsSummary, agentsView } from './screen-agents.js';
 import { catalogFor, readUsageSummary, matchingRun, recentAgents, sessionAction } from './pane-data.js';
 import { openPane, selectHome, loadHome, loadInBackground, selectAgents, loadAgents, showAgent, loadAgent, selectSettings, loadSettings, permissionControls, schedulePendingPaneFallback } from './pane-navigation.js';
 import { askAgentQuestion, askPermission, decidePermissionById } from './permissions.js';
+import { isSecretQuestion } from './question-handoff.js';
 import { watchPermission } from './work-returns.js';
 import { service } from './tools.js';
 import { requireMainConversation, submitSingleAgent } from './agent-submission.js';
@@ -125,8 +126,13 @@ async function showAgentsText($, agents, picked, markdown) {
   const view = agentsView([current]);
   const {block, activity, outcome} = view.active[0] || view.finished[0] || {};
   const evidence = [outcome?.reason, outcome?.tail?.replace(/^ · /, '')].filter(Boolean).join(' · ');
-  if (block || activity || evidence) parts.push(block || activity || evidence);
-  if (current.awaitingAnswer) parts.push('Reply in chat to answer.');
+  const secretQuestion = Boolean(current.awaitingSecretAnswer || isSecretQuestion(current.question));
+  const detail = secretQuestion ? 'Waiting for a secret answer.' : (block || activity || evidence);
+  if (detail) parts.push(detail);
+  if (current.awaitingAnswer)
+    parts.push(secretQuestion
+      ? 'Open the rh-mod Agents pane to answer this secret question.'
+      : 'Reply in chat to answer.');
   if (current.awaitingPermission) parts.push('Run ' + (markdown ? code('/rh permissions') : '/rh permissions') + ' to approve or deny.');
   const reply = turn?.reply || current.partialOutput;
   if (reply) parts.push(reply.slice(0, 4000) + (turn?.truncated || current.partialOutputTruncated || reply.length > 4000
@@ -187,6 +193,7 @@ async function resurfaceWaiting($, summary) {
       return {};
     }
     if (phase === 'answer' && agent.question) {
+      if (agent.awaitingSecretAnswer || isSecretQuestion(agent.question)) continue;
       const outcome = await askAgentQuestion($, agent, agentTask(agent));
       if (outcome?.status === 'no_choices') continue;
       if (outcome?.status === 'answered')
