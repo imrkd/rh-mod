@@ -68,16 +68,38 @@ async function stopCommand($, handle) {
   return label + ' · ' + outcomeText(result.state) + '.';
 }
 
-async function askCommand($, words, next, agentId) {
+function readToken(text, pos) {
+  const match = /\S+/.exec(text.slice(pos));
+  if (!match) return null;
+  const start = pos + match.index;
+  return { value: match[0], start, end: start + match[0].length };
+}
+
+function readLineTokens(text, pos, limit) {
+  const tokens = [];
+  while (tokens.length < limit) {
+    const match = /^[ \t]+(\S+)/.exec(text.slice(pos));
+    if (!match) break;
+    const end = pos + match[0].length;
+    tokens.push({ value: match[1], end });
+    pos = end;
+  }
+  return tokens;
+}
+
+async function askCommand($, raw, next, agentId) {
   requireMainConversation(agentId);
-  let target = words.shift() || '';
-  if (!target || !words.length) throw Error('Use /rh ask <target> <task>.');
+  const first = readToken(raw, 0);
+  if (!first || !readToken(raw, first.end)) throw Error('Use /rh ask <target> <task>.');
+  let target = first.value;
+  let pos = first.end;
   // Multi-word named models (such as "GLM 5.3" or "Gemini 4 Neon") span more than one token.
-  for (let extra = Math.min(words.length, 3); extra >= 1; extra--) {
-    const candidate = [target, ...words.slice(0, extra)].join(' ');
+  const lookahead = readLineTokens(raw, pos, 3);
+  for (let extra = lookahead.length; extra >= 1; extra--) {
+    const candidate = [target, ...lookahead.slice(0, extra).map(tok => tok.value)].join(' ');
     if (findModel(candidate)) {
       target = candidate;
-      words.splice(0, extra);
+      pos = lookahead[extra - 1].end;
       break;
     }
   }
@@ -95,20 +117,29 @@ async function askCommand($, words, next, agentId) {
     if (profile?.disabled) throw Error(disabledMessage(profile.name));
     const configured = !profile && S.configuredModels.find(row => row.model.toLowerCase() === requested);
     let model = profile ? profile.model : configured?.model || target;
-    const separator = profile ? words.indexOf('::') : -1;
-    if (separator > 0) {
-      model = words.splice(0, separator).join(' ');
-      words.shift();
+    if (profile) {
+      const lineEnd = raw.indexOf('\n', pos);
+      const line = lineEnd === -1 ? raw.slice(pos) : raw.slice(pos, lineEnd);
+      const sep = /(?:^|[ \t]+)::(?=$|\s)/.exec(line);
+      if (sep) {
+        const modelWords = line.slice(0, sep.index).trim();
+        if (modelWords) {
+          model = modelWords.replace(/[ \t]+/g, ' ');
+          pos += sep.index + sep[0].length;
+        }
+      }
     }
     if (!model) throw Error('Choose a model. Use /rh ask ' + target + ' MODEL :: <task>.');
-    const effort = words[0]?.toLowerCase() === 'on' && effortLevels.includes(words[1]?.toLowerCase())
-      ? words.splice(0, 2)[1].toLowerCase() : '';
+    const effortMatch = /^[ \t]+on[ \t]+(\S+)(?=$|\s)/i.exec(raw.slice(pos));
+    const effort = effortMatch && effortLevels.includes(effortMatch[1].toLowerCase())
+      ? (pos += effortMatch[0].length, effortMatch[1].toLowerCase()) : '';
     step = routeStep({model, effort,
       ...(profile ? {harness:profile.name, adapter:profile.adapter || profile.name, profileId:profile.profileId} :
         configured ? {harness:configured.adapter, adapter:configured.adapter} : {})});
   }
-  if (!words.length) throw Error('Give the agent an assignment.');
-  const {result} = await submitSingleAgent($, 'start', {route:step, message:words.join(' ')}, {next});
+  const message = raw.slice(pos).replace(/^(?:(?:[ \t]*\r?\n)+|[ \t]+)/, '').trimEnd();
+  if (!message) throw Error('Give the agent an assignment.');
+  const {result} = await submitSingleAgent($, 'start', {route:step, message}, {next});
   return result.map(agent => [agentRoute(agent), agent.id.slice(0, 8), outcomeText(agent.state)].join(' · ')).join('\n');
 }
 
@@ -210,7 +241,8 @@ async function resurfaceWaiting($, summary) {
 }
 
 export async function runCommand($, e, next) {
-  const args = (e.args || '').trim();
+  const rawArgs = String(e.args || '');
+  const args = rawArgs.trim();
   const [verb = '', ...words] = args ? args.split(/\s+/) : [];
   const originKind = e.origin?.kind;
   const bridged = originKind === 'bridge';
@@ -303,7 +335,7 @@ export async function runCommand($, e, next) {
       case 'stop':
         return display(words.length > 1 ? 'Use /rh stop <handle>.' : await stopCommand($, words[0]));
       case 'ask':
-        return {text:await askCommand($, words, next, e.agentId)};
+        return {text:await askCommand($, rawArgs.replace(/^\s*\S+/, ''), next, e.agentId)};
       case 'settings': {
         if (words.length) return display('Use /rh settings.');
         let openResult = null;

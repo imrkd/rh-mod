@@ -108,7 +108,21 @@ export function agentView(agent, events = [], total = events.length, now = Date.
       ? {
           id: agent.question.id,
           isSecret: agent.question.questions.some(q => q.isSecret === true),
-          items: agent.question.questions.map(q => ({ id: q.id, text: q.question, isSecret: q.isSecret === true })),
+          items: agent.question.questions.map(q => {
+            const options = Array.isArray(q.options)
+              ? q.options
+                  .filter(o => typeof o?.label === 'string' && o.label)
+                  .map(o => ({ label: o.label, description: String(o.description || '') }))
+              : [];
+            return {
+              id: q.id,
+              ...(q.header ? { header: q.header } : {}),
+              text: q.question,
+              isSecret: q.isSecret === true,
+              options,
+              acceptsFreeText: q.acceptsFreeText ?? !options.length,
+            };
+          }),
         }
       : null,
     wants: phase === 'permission' ? oneLine(agent.wants) : '',
@@ -186,16 +200,24 @@ export function agentPane(ui, view, actions, { width: paneWidth = 58, surface = 
       view.now.since && Box({ flexShrink: 0, children: [text(view.now.since, { color: color.working, tabular: true })] }),
     ].filter(Boolean) }));
   }
-  if (view.phase === 'answer')
+  if (view.phase === 'answer') {
+    const hasChoices = view.question?.items.some(item => !item.isSecret && item.options?.length > 0);
     children.push(block(
       view.question?.isSecret && text('Secret answer — sent directly to the agent, never shared with Claude or stored.', { color: color.dim, wrap: 'wrap' }),
       view.question ? view.question.items.flatMap((item, i) => [
         text('“' + item.text + '”', { color: color.body, wrap: 'wrap' }),
-        fields.answers?.[i],
+        ...(!item.isSecret && item.options?.length ? item.options.map(option => indented(
+          option.description
+            ? [text(option.label, { color: color.body, weight: 'bold' }), text(' — ' + option.description, { color: color.dim })]
+            : option.label,
+          { color: color.body },
+        )) : []),
+        ...(Array.isArray(fields.answers?.[i]) ? fields.answers[i] : [fields.answers?.[i]]),
       ]) : text(status.answer + '.', { color: color.body, wrap: 'wrap' }),
-      view.question && (!terminal || view.question.items.length > 1) && fields.answers &&
+      view.question && (!terminal || view.question.items.length > 1 || hasChoices) && fields.answers &&
         link('send-answers', view.question.items.length > 1 ? 'Send answers' : 'Send answer', actions.answer),
     ));
+  }
   if (view.phase === 'permission')
     children.push(block(
       text(view.wants ? 'Wants: ' + view.wants : status.permission + '.', { color: color.body, wrap: 'wrap', maxLines: 4 }),
@@ -313,13 +335,36 @@ export function agentPane(ui, view, actions, { width: paneWidth = 58, surface = 
 
 // The inputs an agent's state calls for, built with the pane's own field so that each keeps
 // the surface's look. `focusAnswer` puts the cursor in the first answer.
-export function agentFields(view, field, draft, handlers, focusAnswer = false) {
+export function agentFields(view, field, draft, handlers, focusAnswer = false, select = undefined) {
   return {
     answers: view.phase === 'answer' && view.ownedHere && view.question
-      ? view.question.items.map((item, i, items) => field('answer-' + i, item.isSecret ? 'Secret' : 'Answer',
-          item.isSecret ? 'Type secret answer' : 'Type your answer', draft.answers[item.id] || '',
-          (v) => { draft.answers[item.id] = v; }, i === items.length - 1 ? handlers.answer : undefined,
-          { ...(items.length === 1 ? { submitLabel: 'send' } : {}), ...(focusAnswer && i === 0 ? { autoFocus: true } : {}) }))
+      ? view.question.items.map((item, i, items) => {
+          const focus = focusAnswer && i === 0 ? { autoFocus: true } : {};
+          const submit = i === items.length - 1 ? handlers.answer : undefined;
+          const submitMeta = items.length === 1 ? { submitLabel: 'send' } : {};
+          if (!item.isSecret && item.options?.length) {
+            const current = draft.answers[item.id] || '';
+            const isOption = item.options.some(option => option.label === current);
+            const entries = [
+              { value: '', label: 'Choose an option' },
+              ...item.options.map(option => ({ value: option.label, label: option.label })),
+            ];
+            const choice = select
+              ? select('answer-' + i, item.header || 'Answer', isOption ? current : '', entries,
+                  (v) => { draft.answers[item.id] = v; }, focus)
+              : null;
+            if (!item.acceptsFreeText) return choice;
+            const other = field('answer-other-' + i, 'Other', 'Or type your own answer', isOption ? '' : current,
+              (v) => {
+                if (v || !item.options.some(option => option.label === (draft.answers[item.id] || '')))
+                  draft.answers[item.id] = v;
+              }, submit, submitMeta);
+            return [choice, other].filter(Boolean);
+          }
+          return field('answer-' + i, item.isSecret ? 'Secret' : 'Answer',
+            item.isSecret ? 'Type secret answer' : 'Type your answer', draft.answers[item.id] || '',
+            (v) => { draft.answers[item.id] = v; }, submit, { ...submitMeta, ...focus });
+        })
       : null,
     steer: view.steerable && view.ownedHere
       ? field('steer-agent', 'Steer', 'Tell ' + (view.model || 'the agent') + ' what to change', draft.steer, (v) => { draft.steer = v; }, handlers.steer, { submitLabel: 'send' })
@@ -331,8 +376,20 @@ export function agentFields(view, field, draft, handlers, focusAnswer = false) {
 }
 
 async function sendAnswer($, view) {
-  const answers = view.question.items.map(item => ({ id: item.id, answer: (S.agentDraft.answers[item.id] || '').trim() }));
-  if (answers.some(item => !item.answer)) throw Error(answers.length > 1 ? 'Answer each question.' : 'Type an answer.');
+  const answers = view.question.items.map(item => {
+    const raw = S.agentDraft.answers[item.id] || '';
+    const exact = !item.isSecret && item.options?.some(option => option.label === raw);
+    return { id: item.id, answer: exact ? raw : raw.trim() };
+  });
+  if (answers.some(item => !item.answer)) {
+    const single = view.question.items.length === 1 ? view.question.items[0] : null;
+    const message = answers.length > 1
+      ? 'Answer each question.'
+      : single && !single.isSecret && single.options?.length
+        ? (single.acceptsFreeText ? 'Choose an option or type an answer.' : 'Choose an option.')
+        : 'Type an answer.';
+    throw Error(message);
+  }
   const secret = view.question.isSecret === true;
   if (secret) S.agentDraft.answers = {};
   // Secret answers bypass answer_agent and SQLite, going straight to the runner's in-memory channel.
@@ -391,7 +448,7 @@ async function stopAgent($, view) {
 }
 
 export function drawAgent($, ctx) {
-  const { e, ui, field } = ctx;
+  const { e, ui, field, select } = ctx;
   const selected = S.agentView;
   const { agent, events, turns, total, summary } = selected;
   const view = agentView(agent, events, total, Date.now(), summary, turns, selected.messages, selected.expanded);
@@ -414,7 +471,7 @@ export function drawAgent($, ctx) {
     answer: () => act($, () => sendAnswer($, view)),
     steer: () => act($, () => sendSteer($, view)),
     followUp: () => act($, () => sendFollowUp($, view)),
-  }, Boolean(view.phase === 'answer' && view.ownedHere && view.question) && consumeFocus('answer-0'));
+  }, Boolean(view.phase === 'answer' && view.ownedHere && view.question) && consumeFocus('answer-0'), select);
   return agentPane(ui, view, {
     back: () => navigate($, () => openAgents($)),
     answer: () => act($, () => sendAnswer($, view)),

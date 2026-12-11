@@ -1306,6 +1306,10 @@ test('question handoff keeps the agent identity and every choice, and accepts on
   const sent = (await events()).filter(e => e.method === 'question-result');
   assert.deepEqual(sent.map(event => event.params), [{answers:{format:{answers:['JSON']},section:{answers:['First release']}}}]);
   assert.equal((await call('status',{session,agentId:peer.id})).question.id,otherQuestion.id);
+  await assert.rejects(
+    call('answer-agent',{session,question:otherQuestion.id,answers:[{id:'format',answer:'RST'}]}),
+    /option/i,
+  );
   await call('answer-agent',{session,question:otherQuestion.id,answers:[{id:'format',answer:'HTML'}]});
   assert.equal((await call('status',{agentId:peer.id,session,waitMs:3000})).turns[0].reply,'Agent used HTML');
 });

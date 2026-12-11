@@ -570,3 +570,131 @@ test('secret questions submit via answer-secret, never touch answer-agent, and s
   expect(text).not.toContain(secretValue);
   await pane.unmount();
 });
+
+test('multiple-choice questions show their options with Select, hide free-text when closed, and send the chosen label', async ($, on) => {
+  mock.store(on);
+  mock.clock(on);
+  on('session.id', () => ({ value: 'choice-chat' }));
+  on('session.root', () => ({ value: '/test/project' }));
+  on('session.surfaces', () => ({ value: ['terminal'] }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  const closedQuestion = {
+    id: 'q-choice',
+    agent: { title: 'Draft release note', harness: 'Codex', model: 'gpt-6.2-sol' },
+    questions: [{
+      id: 'format',
+      header: 'Format',
+      question: 'Which format should I use?',
+      options: [
+        { label: 'Markdown', description: 'Headings and bullet lists' },
+        { label: 'HTML', description: 'Static web page markup' },
+      ],
+      multiSelect: false,
+      acceptsFreeText: false,
+    }],
+  };
+  const openQuestion = {
+    id: 'q-open-choice',
+    agent: { title: 'Draft release note', harness: 'Codex', model: 'gpt-6.2-sol' },
+    questions: [{
+      id: 'format',
+      header: 'Format',
+      question: 'Which format should I use?',
+      options: [
+        { label: 'Markdown', description: 'Headings and bullet lists' },
+        { label: 'HTML', description: 'Static web page markup' },
+      ],
+      multiSelect: false,
+      acceptsFreeText: true,
+    }],
+  };
+  let activeQuestion: any = closedQuestion;
+  const calls: { op: string; body: any }[] = [];
+  on('process.run', (_, e) => {
+    const op = e.argv.at(-1);
+    const body = JSON.parse(e.init.stdin || '{}');
+    calls.push({ op, body });
+    const agent = {
+      ...codex,
+      id: 'ch1',
+      run: 'r-ch',
+      brief: 'Draft release note',
+      summary: 'Draft release note',
+      state: 'running',
+      inSession: true,
+      elapsedMs: 15000,
+      ...(activeQuestion
+        ? { awaitingAnswer: true, asks: activeQuestion.questions[0].question }
+        : { awaitingAnswer: false, activity: 'Formatting output' }),
+    };
+    if (op === 'answer-agent') {
+      activeQuestion = null;
+      return { value: { exitCode: 0, stdout: JSON.stringify({ answered: true }), stderr: '' } };
+    }
+    const value = op === 'catalog' ? { harnesses: [{ name: 'Codex', found: true }] }
+      : op === 'list' || op === 'active-loop' ? [agent]
+      : op === 'activity' ? {
+          agent: { ...agent, ...(activeQuestion ? { question: activeQuestion } : {}), turns: [{ turnId: 1, reply: '', state: 'running' }] },
+          events: [],
+          turns: [],
+          total: 0,
+          summary: { steps: 0, actions: {} },
+        }
+      : op === 'completion' ? null : [];
+    return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
+  });
+
+  await $.command.run({ command: 'rh', args: 'agents' });
+  const pane = await $.ui.mount({
+    plugin: 'rh',
+    component: 'Pane',
+    surface: 'terminal',
+    requestId: 'rh-agents',
+    viewport: { columns: 118, rows: 50 },
+    props: { title: 'rh-mod', isFocused: true, bodyColumns: 58, placement: 'dock', scroll: { offset: 0, bodyRows: 46 }, view: {} },
+  });
+  const read = async () => renderText(await pane.drawn(), 58).map(line => line.replace(/^ /, '')).join('\n');
+
+  await pane.press({ key: 'answer-ch1' });
+  const closedText = await read();
+  expect(closedText).toContain('Which format should I use?');
+  expect(closedText).toContain('Markdown');
+  expect(closedText).toContain('Headings and bullet lists');
+  expect(closedText).toContain('HTML');
+  expect(closedText).toContain('Static web page markup');
+  const select = await pane.find({ type: 'Select', key: 'answer-0' });
+  expect(select).toBeDefined();
+  expect(select.props.options.map((o: any) => o.value)).toContain('Markdown');
+  expect(select.props.options.map((o: any) => o.value)).toContain('HTML');
+  expect(await pane.find({ type: 'Input', key: 'answer-0' })).toBeUndefined();
+  expect(await pane.find({ type: 'Input', key: 'answer-other-0' })).toBeUndefined();
+
+  // Submitting without choosing an option is refused before calling answer-agent.
+  await pane.press({ key: 'send-answers' });
+  expect(calls.some(c => c.op === 'answer-agent')).toBe(false);
+  expect(await read()).toContain('Choose an option.');
+
+  // Selecting an option and pressing Send answer sends the chosen label.
+  await pane.select({ key: 'answer-0', value: 'HTML' });
+  await pane.press({ key: 'send-answers' });
+  expect(calls.findLast(c => c.op === 'answer-agent')?.body).toEqual({
+    question: 'q-choice',
+    answers: [{ id: 'format', answer: 'HTML' }],
+    session: 'choice-chat',
+  });
+
+  // When acceptsFreeText is true, both the Select and a free-text Input are available.
+  activeQuestion = openQuestion;
+  await pane.press({ key: 'back-to-agents' });
+  await pane.press({ key: 'answer-ch1' });
+  expect(await pane.find({ type: 'Select', key: 'answer-0' })).toBeDefined();
+  expect(await pane.find({ type: 'Input', key: 'answer-other-0' })).toBeDefined();
+  await pane.input({ key: 'answer-other-0', text: 'AsciiDoc', kind: 'submit' });
+  expect(calls.findLast(c => c.op === 'answer-agent')?.body).toEqual({
+    question: 'q-open-choice',
+    answers: [{ id: 'format', answer: 'AsciiDoc' }],
+    session: 'choice-chat',
+  });
+
+  await pane.unmount();
+});
