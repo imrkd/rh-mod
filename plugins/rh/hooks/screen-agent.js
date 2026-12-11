@@ -39,7 +39,7 @@ function tally(summary, outcomeFiles, multiTurn = false) {
     did('run', 'install') && { label: 'Ran', value: plural(did('run', 'install'), 'command') },
     did('search', 'list', 'web') && { label: 'Searched', value: plural(did('search', 'list', 'web'), 'time') },
     did('fetch') && { label: 'Fetched', value: plural(did('fetch'), 'page') },
-    did('delegate', 'skill', 'plan', 'tool', 'think') && { label: 'Other', value: plural(did('delegate', 'skill', 'plan', 'tool', 'think'), 'step') },
+    did('delegate', 'skill', 'plan', 'wait', 'tool', 'think') && { label: 'Other', value: plural(did('delegate', 'skill', 'plan', 'wait', 'tool', 'think'), 'step') },
   ].filter(Boolean);
 }
 
