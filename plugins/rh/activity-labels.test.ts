@@ -97,6 +97,9 @@ test('Antigravity’s own stream', async () => {
   expect(antigravityStep({ tool_name: 'edit_file', tool_info: { name: 'edit_file', parameters: { Path: root + '/src/agents.ts' } } }, root).action).toBe('edit');
   expect(antigravityStep({ tool_name: 'invoke_subagent', tool_info: { name: 'invoke_subagent', parameters: { Role: 'Reviewer' } } }, root).action).toBe('delegate');
   expect(antigravityStep({ tool_name: 'update_steps', tool_info: { name: 'update_steps', parameters: {} } }, root).action).toBe('plan');
+  expect(step('schedule', { DurationSeconds: 30, Prompt: 'check status' })).toBe('Waiting on a timer');
+  expect(antigravityStep({ tool_name: 'schedule', tool_info: { name: 'schedule', parameters: { CronExpression: '*/5 * * * *' } } }, root).action).toBe('wait');
+  expect(readLabel('Waiting on a timer')).toEqual({ action: 'wait' });
   // Arguments the stream does not vouch for are left out.
   expect(said(antigravityStep({ tool_name: 'read_file', tool_info: { name: 'other', parameters: { Path: '/x' } } }, root))).toBe('Reading a file');
 });
@@ -144,6 +147,12 @@ test('a secret written on a command, URL or query is covered before the label is
   }
   expect(labelFor(stepFor('WebFetch', { url: 'https://example.com/hook?token=s3cr3t-value&page=2' }, '/project')))
     .toBe('Fetching https://example.com/hook?token=•••&page=2');
+  expect(maskSecrets('https://bucket.s3.amazonaws.com/k?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA1234&page=1'))
+    .toBe('https://bucket.s3.amazonaws.com/k?X-Amz-Signature=•••&X-Amz-Credential=•••&page=1');
+  expect(maskSecrets('https://acct.blob.core.windows.net/c/f?sv=2020-08-04&sig=abc%3D123&se=2026'))
+    .toBe('https://acct.blob.core.windows.net/c/f?sv=2020-08-04&sig=•••&se=2026');
+  expect(maskSecrets('https://storage.googleapis.com/b/k?X-Goog-Signature=cafebabe'))
+    .toBe('https://storage.googleapis.com/b/k?X-Goog-Signature=•••');
   // Ordinary commands are left as they are.
   for (const plain of ['npm test -- export', 'git log --author=sam', 'grep -rn "keyboard" src', 'ls -la tokens/'])
     expect(maskSecrets(plain)).toBe(plain);

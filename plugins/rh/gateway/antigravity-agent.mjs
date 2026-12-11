@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { agyModelRequest } from '../models.js';
-import { antigravityStep } from '../activity-labels.js';
+import { antigravityStep, maskSecrets } from '../activity-labels.js';
 import { antigravityResult } from './agent-steps.mjs';
 import { jsonPrefix, lineFrames, spawnHarness, stopChild } from './wire.mjs';
 import { UnknownOutcome } from './turn-lifecycle.mjs';
@@ -433,7 +433,7 @@ export async function runAntigravity(route, request, events, signal) {
           const approved = resolvePermissionResult(await events.permission(description, pending)).allowed;
           pending.throwIfAborted();
           decision = approved ? 'auto_approve' : 'deny';
-          if (!approved) turnState.declined = description;
+          if (!approved) turnState.declined = maskSecrets(description);
         }
       }
     }
@@ -471,8 +471,9 @@ export async function runAntigravity(route, request, events, signal) {
         const notice = needsPrompt ? 'Antigravity still requires approval in its own interface.' :
           'Antigravity blocked a tool under its own permission settings.';
         const reasons = [...errors].map(([step, {reason}]) => {
-          events.record?.('permission-denied', String(step), reason);
-          return reason;
+          const masked = maskSecrets(reason);
+          events.record?.('permission-denied', String(step), masked);
+          return masked;
         });
         const remaining = Array.isArray(result.denied_actions)
           ? result.denied_actions.map(s => s?.action).filter(Boolean) : [];
@@ -488,7 +489,7 @@ export async function runAntigravity(route, request, events, signal) {
             const i = remaining.indexOf(seen.call.name);
             if (i < 0) continue;
             remaining.splice(i, 1);
-            const summary = (permissionDescription(seen.call)?.replace(/\n+/g, ' ') || seen.call.name).slice(0, 2000);
+            const summary = maskSecrets(permissionDescription(seen.call)?.replace(/\n+/g, ' ') || seen.call.name).slice(0, 2000);
             events.record?.('permission-denied', String(step), summary);
             reasons.push(summary);
           }
@@ -501,7 +502,7 @@ export async function runAntigravity(route, request, events, signal) {
       if (reply) events.record?.('partial-answer', String(asks[0].step), result.response);
       for (const {action, description} of asks) {
         if (!resolvePermissionResult(await events.permission(description)).allowed)
-          throw Error('Permission denied for ' + description + '.');
+          throw Error('Permission denied for ' + maskSecrets(description) + '.');
         retry.push(action);
       }
       completed.push(...state.completed.filter(call => !repeatableReads.has(call.name)));

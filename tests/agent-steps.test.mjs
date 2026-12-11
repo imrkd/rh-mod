@@ -16,6 +16,7 @@ import {
   acpResult, antigravityResult, changedLines, claudeResult, codexResult, stepLog, unifiedCounts,
 } from '../plugins/rh/gateway/agent-steps.mjs';
 import { finishTurn, setTurnActivity } from '../plugins/rh/gateway/turn-store.mjs';
+import { antigravityStep, maskSecrets, stepLabel } from '../plugins/rh/activity-labels.js';
 import { compact } from '../plugins/rh/hooks/run-reading.js';
 
 // The executable the pane calls.
@@ -400,4 +401,17 @@ test('setTurnActivity and stepLog do not write activity onto a terminal turn', (
   log.thinking();
   log.started('a', { action: 'read', target: 'src/agents.ts' });
   assert.equal(doing(), null);
+});
+
+test('Antigravity schedule tool maps to Waiting on a timer and signed URL secrets are masked', () => {
+  const step = antigravityStep({
+    tool_name: 'schedule',
+    tool_info: { name: 'schedule', parameters: { DurationSeconds: 60, Prompt: 'check task' } },
+  }, '/project');
+  assert.deepEqual(step, { action: 'wait' });
+  assert.equal(stepLabel(step), 'Waiting on a timer');
+  assert.equal(
+    maskSecrets('curl "https://bucket.s3.amazonaws.com/k?X-Amz-Signature=deadbeef&sig=az123"'),
+    'curl "https://bucket.s3.amazonaws.com/k?X-Amz-Signature=•••&sig=•••"',
+  );
 });

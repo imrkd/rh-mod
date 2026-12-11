@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { maskSecrets } from '../activity-labels.js';
 import { silenceMs } from './turn-lifecycle.mjs';
 
 export function permissionWaitMs(events, end) {
@@ -305,7 +306,7 @@ export function permissionTarget(project, route, profileDir, env = process.env) 
   return {project, adapter:route.adapter, profile, label};
 }
 
-const automaticAnswer = `UPDATE agent_permissions SET decision='auto'
+const automaticAnswer = `UPDATE agent_permissions SET decision='auto', description=?, choices=NULL
   WHERE id=? AND decision IS NULL AND EXISTS (
     SELECT 1 FROM agent_permission_targets x JOIN turns t ON t.id=x.turn
     WHERE x.turn=agent_permissions.turn AND t.state='running' AND (x.assignment=1 OR EXISTS (SELECT 1 FROM agent_project_approvals a
@@ -329,6 +330,7 @@ export async function awaitPermission(db, target, turn, description, signal, rec
     bytes.toLocaleString('en-US') + ' bytes). The action was not approved.');
   const {project, adapter, profile, label} = target;
   const id = randomUUID();
+  const safeDescription = maskSecrets(description);
   const choices = Array.isArray(nativeChoices) && nativeChoices.length ? publicPermissionChoices(nativeChoices) : [];
   const choicesById = new Map(choices.map((choice) => [choice.id, choice]));
   const auto = db.prepare(automaticAnswer);
@@ -343,14 +345,14 @@ export async function awaitPermission(db, target, turn, description, signal, rec
       WHERE t.id=? AND t.state='running' AND x.project=? AND x.adapter=? AND x.profile=?`)
       .run(id, description, choices.length ? JSON.stringify(choices) : null, turn, project, adapter, profile);
     if (!inserted.changes) throw Error('This agent assignment or profile has changed.');
-    automatic = Boolean(auto.run(id).changes);
+    automatic = Boolean(auto.run(safeDescription, id).changes);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
   try {
-    if (!automatic) record('permission-requested', id, description);
+    if (!automatic) record('permission-requested', id, safeDescription);
     for (;;) {
       signal.throwIfAborted();
       const decision = read.get(id)?.decision;
@@ -358,21 +360,24 @@ export async function awaitPermission(db, target, turn, description, signal, rec
       if (decision) {
         const picked = choicesById.get(decision);
         if (picked) {
-          record(picked.denies ? 'permission-denied' : 'permission-allowed', id, description);
+          record(picked.denies ? 'permission-denied' : 'permission-allowed', id, safeDescription);
           return { allowed: !picked.denies, choice: picked.id };
         }
         const event = {auto:'auto-allowed',allow:'allowed',deny:'denied'}[decision];
         if (!event) throw Error('Unrecognized agent permission decision.');
-        record('permission-' + event, id, description);
+        record('permission-' + event, id, safeDescription);
         return { allowed: decision !== 'deny', choice: null };
       }
       await delay(200, undefined, {signal});
       signal.throwIfAborted();
-      auto.run(id);
+      auto.run(safeDescription, id);
     }
   } finally {
-    const closed = db.prepare("UPDATE agent_permissions SET decision='closed' WHERE id=? AND decision IS NULL").run(id);
-    if (closed.changes) record('permission-closed', id, description);
+    const closed = db.prepare("UPDATE agent_permissions SET decision='closed', description=?, choices=NULL WHERE id=? AND decision IS NULL")
+      .run(safeDescription, id);
+    if (closed.changes) record('permission-closed', id, safeDescription);
+    else db.prepare('UPDATE agent_permissions SET description=?, choices=NULL WHERE id=? AND decision IS NOT NULL AND (description<>? OR choices IS NOT NULL)')
+      .run(safeDescription, id, safeDescription);
   }
 }
 
@@ -438,19 +443,20 @@ export function decidePermission(db, root, { id, requestId, decision, session = 
     const p = db.prepare(pendingSQL + ' AND p.id=? AND r.op=?')
       .get(root, session, projectPrefix(root), session, Date.now() - silenceMs, id, requestId);
     if (p) {
+      const safeDescription = maskSecrets(p.description);
       if (native) {
         const offered = parsePendingChoices(p.choices);
         if (!offered.some((choice) => choice.id === decision))
           throw Error('Unknown permission choice.');
-        db.prepare('UPDATE agent_permissions SET decision=? WHERE id=?').run(decision, id);
+        db.prepare('UPDATE agent_permissions SET decision=?, description=?, choices=NULL WHERE id=?').run(decision, safeDescription, id);
       } else {
         if (decision === 'approve-all')
           db.prepare('INSERT INTO agent_project_approvals VALUES(?,?,?,?,?) ON CONFLICT(project,adapter,profile) DO UPDATE SET label=excluded.label')
             .run(randomUUID(),p.project,p.adapter,p.profile,p.label);
         if (decision === 'allow-assignment')
           db.prepare('UPDATE agent_permission_targets SET assignment=1 WHERE turn=?').run(p.turn);
-        db.prepare('UPDATE agent_permissions SET decision=? WHERE id=?')
-          .run(decision === 'deny' ? 'deny' : 'allow', id);
+        db.prepare('UPDATE agent_permissions SET decision=?, description=?, choices=NULL WHERE id=?')
+          .run(decision === 'deny' ? 'deny' : 'allow', safeDescription, id);
       }
     }
     db.exec('COMMIT');
