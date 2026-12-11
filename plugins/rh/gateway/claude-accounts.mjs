@@ -434,15 +434,27 @@ export function accountRegistry(db, disabled, auth) {
     const p = step.profileId ? requireId(step.profileId) : lookup(step.harness);
     if (p) {
       const current = requireId(p.id);
-      if (current.state === 'needs sign-in')
-        throw Error(signedOutMessage(p.name, { savedClaude: true }));
-      if (current.state !== 'ready')
+      if (current.state !== 'ready' && current.state !== 'needs sign-in')
         throw Error('Check sign-in for ' + p.name + ' in Harnesses.');
     }
     return {
       profileId: p?.id || '',
       account: p?.name || 'This Claude',
     };
+  }
+  async function recheckSignedOut(id, budget = 2500) {
+    const profile = lookup(id);
+    if (!profile || profile.state !== 'needs sign-in') return null;
+    try {
+      const checked = await verify(profile, AbortSignal.timeout(budget));
+      if (checked.state === 'needs sign-in' && checked.signedOut)
+        return signedOutMessage(profile.name, { savedClaude: true });
+      if (checked.state === 'login changed')
+        return 'Check sign-in for ' + profile.name + ' in Harnesses.';
+      return null;
+    } catch {
+      return null;
+    }
   }
   async function agent(route, signal) {
     if (route.profileId) {
@@ -713,5 +725,5 @@ export function accountRegistry(db, disabled, auth) {
     }
     return {readings:rows, samples, checkedAt};
   }
-  return { view, lookup, manage, route, agent, planReadings, sessionAllowance, inspectPrimary };
+  return { view, lookup, manage, route, recheckSignedOut, agent, planReadings, sessionAllowance, inspectPrimary };
 }

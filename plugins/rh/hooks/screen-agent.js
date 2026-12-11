@@ -404,12 +404,26 @@ async function sendSteer($, view) {
   const message = S.agentDraft.steer.trim();
   if (!message) throw Error('Write what the agent should change.');
   const receipt = await sessionAction($, 'steer', { agentId: view.id, message });
-  S.agentDraft.steer = '';
-  if (receipt.state !== 'inactive') await notePersonAction($, view, 'Steered', message);
-  if (receipt.state === 'inactive') await refresh($);
-  setNotice(receipt.state === 'accepted' ? 'Sent to ' + view.carrier + '.'
-    : receipt.state === 'inactive' ? 'The turn had already finished. Send a follow-up instead.'
-    : 'Sending to ' + view.carrier + '…');
+  if (receipt.state === 'accepted') {
+    S.agentDraft.steer = '';
+    await notePersonAction($, view, 'Steered', message);
+    setNotice('Sent to ' + view.carrier + '.');
+    return;
+  }
+  if (receipt.state === 'inactive') {
+    await refresh($);
+    if (S.agentView?.agent?.canFollowUp && !S.agentDraft.followUp.trim()) {
+      S.agentDraft.followUp = message;
+      S.agentDraft.steer = '';
+    }
+    setNotice(receipt.detail || 'The turn had already finished. Send a follow-up instead.');
+    return;
+  }
+  setNotice(receipt.detail || (
+    ['pending', 'sending'].includes(receipt.state)
+      ? 'Not confirmed by ' + view.carrier + ' yet. Check activity before sending again.'
+      : 'Could not confirm delivery to ' + view.carrier + '.'
+  ));
 }
 async function sendFollowUp($, view) {
   const message = S.agentDraft.followUp.trim();

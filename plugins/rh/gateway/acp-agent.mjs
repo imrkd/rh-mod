@@ -22,11 +22,16 @@ const opencodeNoNestingPolicy = { action: 'tool.use', resource: 'subagent:*', ef
 
 function opencodeConfigContent(raw) {
   let config = {};
-  if (raw) {
+  if (typeof raw === 'string' && raw.trim()) {
+    let parsed;
     try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed;
-    } catch { /* Replace unparseable OPENCODE_CONFIG_CONTENT with our no-nesting config. */ }
+      parsed = JSON.parse(raw);
+    } catch {
+      throw Error('OPENCODE_CONFIG_CONTENT is not valid JSON; rh-mod will not run OpenCode without your settings. Fix or unset it and try again.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw Error('OPENCODE_CONFIG_CONTENT must be a JSON object; rh-mod will not run OpenCode without your settings. Fix or unset it and try again.');
+    config = parsed;
   }
   return JSON.stringify({
     ...config,
@@ -39,6 +44,9 @@ export async function runAcpSession(route, request, events, signal, editorSettin
   signal.throwIfAborted();
   const argv = builtins[route.adapter];
   if (!Array.isArray(argv) || !argv.length) throw Error('Unknown harness ' + route.adapter);
+  const env = route.adapter === 'OpenCode'
+    ? { OPENCODE_CONFIG_CONTENT: opencodeConfigContent(process.env.OPENCODE_CONFIG_CONTENT) }
+    : undefined;
   if (!editorSettings) {
     // OpenCode compares the original checkout and the private worktree using
     // two native servers in sequence. Each gets its own full startup budget.
@@ -47,9 +55,6 @@ export async function runAcpSession(route, request, events, signal, editorSettin
   }
   const args = editorSettings ? [...argv.slice(1), '--process-per-session'] : argv.slice(1);
   if (editorSteering?.hook) args.push('--add-dir', editorSteering.hook.directory);
-  const env = route.adapter === 'OpenCode'
-    ? { OPENCODE_CONFIG_CONTENT: opencodeConfigContent(process.env.OPENCODE_CONFIG_CONTENT) }
-    : undefined;
 
   let session = '',
     active = false,

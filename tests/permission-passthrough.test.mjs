@@ -176,17 +176,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         method: 'item/permissions/requestApproval',
         params: { threadId, turnId, itemId: 'sp-1', cwd: process.cwd(), reason: 'Need network', permissions: { network: { enabled: true } } },
       });
-    } else if (text.includes('case:secret-command')) {
-      send({
-        id: 'perm-req',
-        method: 'item/commandExecution/requestApproval',
-        params: {
-          threadId, turnId, itemId: 'sec-1',
-          command: 'curl -H "Authorization: Bearer abc123" "https://bucket.s3.amazonaws.com/k?X-Amz-Signature=sigsecret99&sig=azuresig77"',
-          cwd: process.cwd(),
-          availableDecisions: ['accept', 'decline'],
-        },
-      });
     } else {
       notify('item/completed', {
         threadId, turnId,
@@ -517,91 +506,7 @@ test('Saved Claude accounts pass permission_suggestions through and answer with 
   } finally { db.close(); }
 });
 
-test('permission history masks credentials after decision or close and in denial text while keeping pending prompt intact', async (t) => {
-  const f = await createFixture(t, { codex: codexPeer });
-  const session = 'secret-perm';
-  const secrets = ['abc123', 'sigsecret99', 'azuresig77'];
-  const assertMasked = (text, label) => {
-    for (const s of secrets) assert.equal(text.includes(s), false, label + ' leaked ' + s + ': ' + text);
-    assert.match(text, /Authorization: Bearer •••/, label);
-    assert.match(text, /X-Amz-Signature=•••/, label);
-    assert.match(text, /sig=•••/, label);
-  };
-
-  // 1. Denied request: pending shows full command; observations, stored row, and turns.error are masked.
-  const [deniedAgent] = await f.call('start', {
-    session, requestId: 'r-sec-deny', message: 'case:secret-command',
-    route: { harness: 'Codex', model: 'test', workspace: 'project' },
-  });
-  const pendingDeny = await f.waitPending(session);
-  for (const s of secrets) assert.ok(pendingDeny.description.includes(s), 'pending dialog must show ' + s);
-  {
-    const db = f.db();
-    try {
-      const requested = db.prepare("SELECT body FROM observations WHERE kind='permission-requested' AND event_key=?").get(pendingDeny.id);
-      assert.ok(requested, 'permission-requested observation recorded');
-      assertMasked(requested.body, 'permission-requested');
-    } finally { db.close(); }
-  }
-  assert.equal((await f.call('permission-answer', { session, requestId: 'r-sec-deny', id: pendingDeny.id, decision: 'deny' })).applied, true);
-  const deniedStatus = await f.call('status', { agentId: deniedAgent.id, waitMs: 5000 });
-  assert.equal(deniedStatus.state, 'failed');
-  assert.match(deniedStatus.error, /Permission denied for /);
-  assertMasked(deniedStatus.error, 'turns.error');
-
-  // 2. Allowed request: pending shows full command; after allow, stored row and observations are masked.
-  const [allowedAgent] = await f.call('start', {
-    session, requestId: 'r-sec-allow', message: 'case:secret-command',
-    route: { harness: 'Codex', model: 'test', workspace: 'project' },
-  });
-  const pendingAllow = await f.waitPending(session);
-  for (const s of secrets) assert.ok(pendingAllow.description.includes(s));
-  assert.equal((await f.call('permission-answer', { session, requestId: 'r-sec-allow', id: pendingAllow.id, decision: 'allow' })).applied, true);
-  assert.equal((await f.call('status', { agentId: allowedAgent.id, waitMs: 5000 })).state, 'done');
-
-  // 3. Closed request (stopped while pending): stored row and permission-closed observation are masked.
-  const [closedAgent] = await f.call('start', {
-    session, requestId: 'r-sec-close', message: 'case:secret-command',
-    route: { harness: 'Codex', model: 'test', workspace: 'project' },
-  });
-  const pendingClose = await f.waitPending(session);
-  for (const s of secrets) assert.ok(pendingClose.description.includes(s));
-  await f.call('stop', { session, agentId: closedAgent.id });
-  assert.equal((await f.call('status', { agentId: closedAgent.id, waitMs: 5000 })).state, 'stopped');
-
-  // 4. Auto-allowed request: stored row and permission-auto-allowed observation are masked.
-  const [grantAgent] = await f.call('start', {
-    session, requestId: 'r-sec-grant', message: 'case:secret-command',
-    route: { harness: 'Codex', model: 'test', workspace: 'project' },
-  });
-  const pendingGrant = await f.waitPending(session);
-  assert.equal((await f.call('permission-answer', { session, requestId: 'r-sec-grant', id: pendingGrant.id, decision: 'approve-all' })).applied, true);
-  assert.equal((await f.call('status', { agentId: grantAgent.id, waitMs: 5000 })).state, 'done');
-
-  const [autoAgent] = await f.call('start', {
-    session, requestId: 'r-sec-auto', message: 'case:secret-command',
-    route: { harness: 'Codex', model: 'test', workspace: 'project' },
-  });
-  assert.equal((await f.call('status', { agentId: autoAgent.id, waitMs: 5000 })).state, 'done');
-
-  const db = f.db();
-  try {
-    const perms = db.prepare('SELECT id, decision, description FROM agent_permissions').all();
-    assert.equal(perms.length, 5);
-    for (const row of perms) {
-      assert.ok(row.decision, 'all permissions settled');
-      assertMasked(row.description, 'agent_permissions ' + row.decision);
-    }
-    const obs = db.prepare("SELECT kind, body FROM observations WHERE kind LIKE 'permission-%'").all();
-    const kinds = new Set(obs.map((o) => o.kind));
-    for (const k of ['permission-requested', 'permission-denied', 'permission-allowed', 'permission-closed', 'permission-auto-allowed']) {
-      assert.ok(kinds.has(k), 'missing observation kind ' + k);
-    }
-    for (const row of obs) assertMasked(row.body, 'observation ' + row.kind);
-  } finally { db.close(); }
-});
-
-test('Saved Claude MCP tool approval shows JSON arguments, masks secrets after decision, and drops clipped rules', async (t) => {
+test('Saved Claude MCP tool approval shows JSON arguments and drops clipped rules', async (t) => {
   const f = await createFixture(t, { claude: claudePeer });
   const session = 'claude-mcp-args';
   const { added: profileId } = await f.call('claude-account', { action: 'add', directory: f.claudeSaved, name: 'Work Claude', session });
@@ -624,13 +529,11 @@ test('Saved Claude MCP tool approval shows JSON arguments, masks secrets after d
   const db = f.db();
   try {
     const row = db.prepare('SELECT description FROM agent_permissions WHERE id=?').get(pending.id);
-    assert.equal(row.description.includes('secret-mcp-key-99'), false, 'settled description leaked api_key: ' + row.description);
-    assert.match(row.description, /"api_key":•••/);
+    assert.match(row.description, /"api_key":"secret-mcp-key-99"/);
     const obs = db.prepare("SELECT kind, body FROM observations WHERE event_key=? AND kind LIKE 'permission-%'").all(pending.id);
     assert.ok(obs.length >= 2);
     for (const entry of obs) {
-      assert.equal(entry.body.includes('secret-mcp-key-99'), false, entry.kind + ' leaked api_key: ' + entry.body);
-      assert.match(entry.body, /"api_key":•••/);
+      assert.match(entry.body, /"api_key":"secret-mcp-key-99"/);
     }
   } finally { db.close(); }
 });

@@ -11,12 +11,14 @@ import * as paneNavigation from '../plugins/rh/hooks/pane-navigation.js';
 import { isMonitorActive, resetPaneData, watch } from '../plugins/rh/hooks/pane-data.js';
 const { isHomeSamplingActive, resetPaneNavigation, selectSettings, show, showAgent, openPane, scheduleHomeSample, schedulePendingPaneFallback } = paneNavigation;
 import { S, PANE } from '../plugins/rh/hooks/state.js';
+import { forgetPersonActions, withPersonActions } from '../plugins/rh/hooks/person-actions.js';
 
 const ui = plainElements();
 const host = { ui: { resolve: () => ui, invalidate() {} }, clock: { every: () => ({ cancel() {} }), after: () => ({ cancel() {} }) } };
 const reset = () => {
   resetPaneNavigation();
   resetPaneData();
+  forgetPersonActions();
 };
 afterEach(reset);
 
@@ -501,6 +503,8 @@ test('T2-24: inactive steer refreshes, follow-up re-enables follow, Remove accou
   await find(agentTree, 'steer-agent').props.onSubmit('Change approach');
   assert.ok(ops.includes('activity'), 'inactive steer triggers refresh($)');
   assert.equal(S.agentView.agent.state, 'done', 'agent view updates to finished state after inactive steer');
+  assert.equal(S.agentDraft.followUp, 'Change approach', 'inactive steer preserves text in followUp draft');
+  assert.equal(S.agentDraft.steer, '', 'moved steer text is cleared from steer draft');
 
   // Scroll away (follow = false), then send a follow-up and verify follow + scrollPending re-enable.
   S.agentView.follow = false;
@@ -510,6 +514,65 @@ test('T2-24: inactive steer refreshes, follow-up re-enables follow, Remove accou
   await find(agentTree, 'follow-up').props.onSubmit('Try again');
   assert.equal(S.agentView.follow, true, 'follow-up re-enables follow');
   assert.equal(S.agentView.scrollPending, true, 'follow-up requests scroll to end');
+});
+
+test('pane steer reports Steered to Claude and clears draft only when accepted', async () => {
+  reset();
+  let steerReceipt = { state: 'pending' };
+  let agentState = 'running';
+  const $agent = {
+    ...host,
+    plugin: { root: '/fixture' },
+    session: { root: async () => '/fixture', id: async () => 'steer-session' },
+    store: { get: async () => undefined },
+    process: {
+      run: async (argv) => {
+        const op = argv.at(-1);
+        if (op === 'steer') {
+          if (steerReceipt.error) return { exitCode: 1, stdout: '', stderr: steerReceipt.error };
+          if (steerReceipt.state === 'inactive') agentState = 'done';
+          return { exitCode: 0, stdout: JSON.stringify(steerReceipt) };
+        }
+        const agent = { id: 'a1', run: 'r1', harness: 'Codex', adapter: 'Codex', model: 'gpt-6.2-sol', state: agentState, inSession: true, canFollowUp: agentState === 'done' };
+        const payload = op === 'activity' ? { agent, events: [], turns: [], total: 0, summary: null }
+          : op === 'list' || op === 'active-loop' ? [agent]
+          : op === 'usage' ? { ledger: { harnesses: [] }, sessionCosts: [] }
+          : [];
+        return { exitCode: 0, stdout: JSON.stringify(payload) };
+      },
+    },
+  };
+  const drainNotes = async () => {
+    let seen;
+    await withPersonActions($agent, { context: [] }, async (e) => { seen = e.context; return {}; });
+    return seen;
+  };
+  S.paneVisible = true;
+  showAgent($agent, { id: 'a1', run: 'r1', harness: 'Codex', adapter: 'Codex', model: 'gpt-6.2-sol', state: 'running', inSession: true });
+
+  for (const outcome of [{ state: 'pending' }, { state: 'sending' }, { state: 'unconfirmed' }, { error: 'This agent is waiting for an answer. Answer its question first.' }]) {
+    steerReceipt = outcome;
+    S.agentDraft.steer = 'Keep the error path';
+    const tree = await drawPane($agent, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+    await find(tree, 'steer-agent').props.onSubmit('Keep the error path');
+    assert.equal(S.agentDraft.steer, 'Keep the error path', `draft kept on ${JSON.stringify(outcome)}`);
+    assert.deepEqual(await drainNotes(), [], `must not report Steered on ${JSON.stringify(outcome)}`);
+  }
+
+  steerReceipt = { state: 'accepted' };
+  S.agentDraft.steer = 'Keep the error path';
+  let tree = await drawPane($agent, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  await find(tree, 'steer-agent').props.onSubmit('Keep the error path');
+  assert.equal(S.agentDraft.steer, '', 'accepted steer clears draft');
+  assert.match((await drainNotes()).join('\n'), /Steered.*Keep the error path/);
+
+  steerReceipt = { state: 'inactive' };
+  S.agentDraft.steer = 'Send as follow-up';
+  S.agentDraft.followUp = '';
+  tree = await drawPane($agent, { requestId: PANE, surface: 'desktop', props: { bodyColumns: 58 } }, () => null);
+  await find(tree, 'steer-agent').props.onSubmit('Send as follow-up');
+  assert.equal(S.agentDraft.followUp, 'Send as follow-up', 'inactive steer preserves text for follow-up');
+  assert.deepEqual(await drainNotes(), [], 'inactive steer must not report Steered');
 });
 
 test('desktop Harnesses shares one column grid across sections, keeps long labels on one line, and preserves terminal layout', () => {
