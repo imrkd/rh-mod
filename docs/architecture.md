@@ -27,8 +27,8 @@ rh-mod runs inside Claude Code and launches local harness processes when work is
 | [agent-eligibility.mjs](../plugins/rh/gateway/agent-eligibility.mjs) | Input validation (`needed`) and action eligibility guards for follow-ups, discarding and output reads. |
 | [database.mjs](../plugins/rh/gateway/database.mjs) | SQLite schema verification, database opening and transaction helpers. |
 | [agent-store.mjs](../plugins/rh/gateway/agent-store.mjs) | `agents` and `session_cost` queries, visibility lookups and route JSON updates. |
-| [turn-store.mjs](../plugins/rh/gateway/turn-store.mjs) | `turns`, `turn_gateway_revisions` and turn-scoped observations/permissions/instructions/questions access. |
-| [receipt-store.mjs](../plugins/rh/gateway/receipt-store.mjs) | `receipts`, `receipt_owners`, `run_owners`, `run_bases`, `chat_returns` and `store_reconciled` access. |
+| [turn-store.mjs](../plugins/rh/gateway/turn-store.mjs) | `turns` and turn-scoped observations/permissions/instructions/questions access. |
+| [receipt-store.mjs](../plugins/rh/gateway/receipt-store.mjs) | `receipts`, `run_owners` and `store_reconciled` access. |
 | [worktree-store.mjs](../plugins/rh/gateway/worktree-store.mjs) | `agent_worktrees`, `turn_evidence` and native-task worktree binding queries. |
 
 ## From assignment to reply
