@@ -9,6 +9,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { permissionChoices } from '../plugins/rh/hooks/permissions.js';
+import { claudePermissionChoices, codexCommandChoices, describePermission } from '../plugins/rh/gateway/agent-permissions.mjs';
 
 const gatewayEntry = fileURLToPath(new URL('../plugins/rh/gateway/agents.mjs', import.meta.url));
 const noNet = fileURLToPath(new URL('./support/no-network-fetch.mjs', import.meta.url));
@@ -123,13 +124,46 @@ for await (const line of createInterface({ input: process.stdin })) {
           availableDecisions: [
             'accept',
             { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'test'] } },
+            { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'run', 'x'.repeat(130)] } },
             { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'registry.npmjs.org', action: 'allow' } } },
+            { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'a'.repeat(125) + '.example.com', action: 'allow' } } },
             'acceptForSession',
             'decline',
           ],
         },
       });
+    } else if (text.includes('case:file-change-bare')) {
+      notify('item/started', {
+        threadId, turnId,
+        item: {
+          id: 'fc-bare',
+          type: 'fileChange',
+          status: 'inProgress',
+          changes: [
+            { path: '/workspace/src/new.js', kind: { type: 'add' }, diff: '+export const x = 1;\\n' },
+            { path: '/workspace/src/old.js', kind: { type: 'delete' }, diff: '-old\\n' },
+            { path: '/workspace/src/app.js', kind: { type: 'update', move_path: '/workspace/src/main.js' }, diff: '-a\\n+b\\n' },
+          ],
+        },
+      });
+      send({
+        id: 'perm-req',
+        method: 'item/fileChange/requestApproval',
+        params: { threadId, turnId, itemId: 'fc-bare' },
+      });
     } else if (text.includes('case:file-change')) {
+      notify('item/started', {
+        threadId, turnId,
+        item: {
+          id: 'fc-1',
+          type: 'fileChange',
+          status: 'inProgress',
+          changes: [
+            { path: '/shared/notes.txt', kind: { type: 'add' }, diff: '+hello\\n' },
+            { path: '/shared/config.json', kind: { type: 'update', move_path: null }, diff: '-1\\n+2\\n' },
+          ],
+        },
+      });
       send({
         id: 'perm-req',
         method: 'item/fileChange/requestApproval',
@@ -218,12 +252,15 @@ test('Codex passes availableDecisions, fileChange, scoped strictAutoReview, and 
   assert.equal((await f.call('permission-answer', { session, requestId: 'r-exec', id: p1.id, decision: 'native:0' })).applied, true);
   assert.equal((await f.call('status', { agentId: a1.id, waitMs: 5000 })).state, 'done');
 
-  // 2. fileChange: acceptForSession replaces assignment
+  // 2. fileChange: acceptForSession replaces assignment and description includes changed paths and kinds
   const [a2] = await f.call('start', {
     session, requestId: 'r-file', message: 'case:file-change',
     route: { harness: 'Codex', model: 'test', workspace: 'project' },
   });
   const p2 = await f.waitPending(session);
+  assert.match(p2.description, /Write outside workspace/);
+  assert.match(p2.description, /add \/shared\/notes\.txt/);
+  assert.match(p2.description, /update \/shared\/config\.json/);
   assert.deepEqual(p2.choices, [
     { id: 'native:0', label: 'Allow for this Codex session', replacesAssignment: true },
   ]);
@@ -235,6 +272,19 @@ test('Codex passes availableDecisions, fileChange, scoped strictAutoReview, and 
   ]);
   assert.equal((await f.call('permission-answer', { session, requestId: 'r-file', id: p2.id, decision: 'native:0' })).applied, true);
   assert.equal((await f.call('status', { agentId: a2.id, waitMs: 5000 })).state, 'done');
+
+  // 2b. fileChange without reason/grantRoot still shows paths, kinds, and move target instead of raw method name
+  const [a2b] = await f.call('start', {
+    session, requestId: 'r-file-bare', message: 'case:file-change-bare',
+    route: { harness: 'Codex', model: 'test', workspace: 'project' },
+  });
+  const p2b = await f.waitPending(session);
+  assert.doesNotMatch(p2b.description, /item\/fileChange\/requestApproval/);
+  assert.match(p2b.description, /add \/workspace\/src\/new\.js/);
+  assert.match(p2b.description, /delete \/workspace\/src\/old\.js/);
+  assert.match(p2b.description, /update \/workspace\/src\/app\.js -> \/workspace\/src\/main\.js/);
+  assert.equal((await f.call('permission-answer', { session, requestId: 'r-file-bare', id: p2b.id, decision: 'allow' })).applied, true);
+  assert.equal((await f.call('status', { agentId: a2b.id, waitMs: 5000 })).state, 'done');
 
   // 3. permissions: scope: session + strictAutoReview: true
   const [a3] = await f.call('start', {
@@ -253,6 +303,7 @@ test('Codex passes availableDecisions, fileChange, scoped strictAutoReview, and 
   assert.deepEqual(replies, [
     { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'test'] } } },
     { decision: 'acceptForSession' },
+    { decision: 'accept' },
     { permissions: { network: { enabled: true } }, scope: 'session', strictAutoReview: true },
   ]);
 
@@ -260,7 +311,7 @@ test('Codex passes availableDecisions, fileChange, scoped strictAutoReview, and 
   assert.deepEqual((await f.call('permissions', { session })).grants, []);
   const db = f.db();
   try {
-    assert.deepEqual(db.prepare('SELECT assignment FROM agent_permission_targets').all().map((r) => r.assignment), [0, 0, 0]);
+    assert.deepEqual(db.prepare('SELECT assignment FROM agent_permission_targets').all().map((r) => r.assignment), [0, 0, 0, 0]);
   } finally { db.close(); }
 });
 
@@ -365,23 +416,56 @@ if (first.type === 'control_request' && first.request?.subtype === 'get_settings
   process.exit(0);
 }
 const sid = flag('--resume') || flag('--session-id');
+const promptText = first.message?.content || '';
 emit({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' });
-const suggestions = [
-  { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test:*' }], behavior: 'allow', destination: 'localSettings' },
-  { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
-  { type: 'addDirectories', directories: ['/shared/docs'], destination: 'session' },
-];
-emit({
-  type: 'control_request',
-  request_id: 'claude-perm-1',
-  request: {
-    subtype: 'can_use_tool',
-    tool_name: 'Bash',
-    input: { command: 'npm test -- --watch=false' },
-    decision_reason: 'Command requires approval',
-    permission_suggestions: suggestions,
-  },
-});
+if (promptText.includes('case:mcp-args')) {
+  emit({
+    type: 'control_request',
+    request_id: 'claude-perm-mcp',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'mcp__tracker__create_issue',
+      input: { project: 'rh-mod', title: 'Fix dialog', api_key: 'secret-mcp-key-99' },
+      decision_reason: 'MCP tool requires approval',
+      permission_suggestions: [
+        {
+          type: 'addRules',
+          rules: [
+            { toolName: 'mcp__tracker__create_issue', ruleContent: 'project:rh-mod' },
+            { toolName: 'Bash', ruleContent: 'rm -rf ' + '/very/long/hidden/path'.repeat(6) },
+          ],
+          behavior: 'allow',
+          destination: 'localSettings',
+        },
+        {
+          type: 'addRules',
+          rules: [{ toolName: 'mcp__tracker__create_issue', ruleContent: 'project:rh-mod' }],
+          behavior: 'allow',
+          destination: 'session',
+        },
+      ],
+    },
+  });
+} else {
+  const suggestions = [
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test:*' }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm run ' + 'a'.repeat(120) }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+    { type: 'addDirectories', directories: ['/shared/docs'], destination: 'session' },
+    { type: 'addDirectories', directories: ['/shared/' + 'nested/'.repeat(20) + 'docs'], destination: 'session' },
+  ];
+  emit({
+    type: 'control_request',
+    request_id: 'claude-perm-1',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'Bash',
+      input: { command: 'npm test -- --watch=false' },
+      decision_reason: 'Command requires approval',
+      permission_suggestions: suggestions,
+    },
+  });
+}
 const reply = JSON.parse((await lines.next()).value);
 log({ event: 'claude-reply', response: reply.response });
 emit({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: 'Saved Claude done', usage: { input_tokens: 10, output_tokens: 5 } });
@@ -515,4 +599,103 @@ test('permission history masks credentials after decision or close and in denial
     }
     for (const row of obs) assertMasked(row.body, 'observation ' + row.kind);
   } finally { db.close(); }
+});
+
+test('Saved Claude MCP tool approval shows JSON arguments, masks secrets after decision, and drops clipped rules', async (t) => {
+  const f = await createFixture(t, { claude: claudePeer });
+  const session = 'claude-mcp-args';
+  const { added: profileId } = await f.call('claude-account', { action: 'add', directory: f.claudeSaved, name: 'Work Claude', session });
+  const [agent] = await f.call('start', {
+    session, requestId: 'r-claude-mcp', message: 'case:mcp-args',
+    route: { harness: 'Work Claude', profileId, model: 'sonnet', workspace: 'project' },
+  });
+  const pending = await f.waitPending(session);
+  assert.match(pending.description, /^mcp__tracker__create_issue\n/);
+  assert.match(pending.description, /"project":"rh-mod"/);
+  assert.match(pending.description, /"title":"Fix dialog"/);
+  assert.match(pending.description, /"api_key":"secret-mcp-key-99"/);
+  assert.deepEqual(pending.choices, [
+    { id: 'native:0', label: 'Claude: allow `mcp__tracker__create_issue(project:rh-mod)` for this Claude session', shortRule: true },
+  ]);
+
+  assert.equal((await f.call('permission-answer', { session, requestId: 'r-claude-mcp', id: pending.id, decision: 'allow' })).applied, true);
+  assert.equal((await f.call('status', { agentId: agent.id, waitMs: 5000 })).state, 'done');
+
+  const db = f.db();
+  try {
+    const row = db.prepare('SELECT description FROM agent_permissions WHERE id=?').get(pending.id);
+    assert.equal(row.description.includes('secret-mcp-key-99'), false, 'settled description leaked api_key: ' + row.description);
+    assert.match(row.description, /"api_key":•••/);
+    const obs = db.prepare("SELECT kind, body FROM observations WHERE event_key=? AND kind LIKE 'permission-%'").all(pending.id);
+    assert.ok(obs.length >= 2);
+    for (const entry of obs) {
+      assert.equal(entry.body.includes('secret-mcp-key-99'), false, entry.kind + ' leaked api_key: ' + entry.body);
+      assert.match(entry.body, /"api_key":•••/);
+    }
+  } finally { db.close(); }
+});
+
+test('describePermission summarizes unknown rawInput objects within bounds and omits clipped native rules', () => {
+  // Known keys stay concise without dumping rawInput JSON.
+  const writeDesc = describePermission('can_use_tool', {
+    toolCall: { title: 'Write', kind: 'other', rawInput: { file_path: '/proj/a.js', content: 'huge body' } },
+  });
+  assert.equal(writeDesc, 'Write\n/proj/a.js');
+
+  // Empty object input does not append {}.
+  const emptyDesc = describePermission('can_use_tool', {
+    toolCall: { title: 'StatusTool', kind: 'other', rawInput: {} },
+  });
+  assert.equal(emptyDesc, 'StatusTool');
+
+  // Other tools (WebSearch, NotebookEdit, MCP) show compact JSON arguments.
+  const searchDesc = describePermission('can_use_tool', {
+    toolCall: { title: 'WebSearch', kind: 'other', rawInput: { query: 'node test runner' } },
+  });
+  assert.equal(searchDesc, 'WebSearch\n{"query":"node test runner"}');
+
+  // Oversized rawInput is bounded under 64 KB while staying over 6,000 chars so standing approvals are withheld.
+  const hugeDesc = describePermission('can_use_tool', {
+    toolCall: { title: 'mcp__docs__upload', kind: 'other', rawInput: { body: 'z'.repeat(80000), target: 'prod' } },
+  });
+  assert.ok(hugeDesc.length > 6000, 'huge rawInput should still exceed 6,000-char hidden threshold');
+  assert.ok(Buffer.byteLength(hugeDesc) < 64000, 'huge rawInput must stay below 64,000-byte permission limit');
+  assert.match(hugeDesc, /"target":"prod"/);
+  assert.deepEqual(permissionChoices({ description: hugeDesc }).map((c) => c.label), ['Deny', 'Allow once']);
+
+  // Native rule/directory/amendment choices whose label would exceed 120 chars are dropped while short ones remain.
+  const exact120 = 'a'.repeat(120 - 'Bash()'.length);
+  const over120 = 'a'.repeat(121 - 'Bash()'.length);
+  const claudeChoices = claudePermissionChoices([
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: exact120 }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: over120 }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'replaceRules', rules: [{ toolName: 'Bash', ruleContent: over120 }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'removeRules', rules: [{ toolName: 'Bash', ruleContent: over120 }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'addDirectories', directories: ['/' + 'd'.repeat(120)], destination: 'session' },
+    { type: 'removeDirectories', directories: ['/' + 'd'.repeat(120)], destination: 'session' },
+    { type: 'addDirectories', directories: ['/short'], destination: 'session' },
+    { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+  ], {});
+  assert.deepEqual(claudeChoices.map((c) => c.label), [
+    'Claude: allow `Bash(' + exact120 + ')` in local Claude settings',
+    'Claude: allow directory `/short` for this Claude session',
+    'Claude: allow edits for this Claude session',
+  ]);
+
+  const codexChoices = codexCommandChoices({
+    availableDecisions: [
+      'accept',
+      { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['cmd', 'x'.repeat(116)] } },
+      { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['cmd', 'x'.repeat(117)] } },
+      { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'h'.repeat(120), action: 'allow' } } },
+      { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'h'.repeat(121), action: 'deny' } } },
+      'acceptForSession',
+      'decline',
+    ],
+  }).choices;
+  assert.deepEqual(codexChoices.map((c) => c.label), [
+    'Codex: always allow commands starting with `cmd ' + 'x'.repeat(116) + '`',
+    'Codex: always allow host `' + 'h'.repeat(120) + '`',
+    'Allow for this Codex session',
+  ]);
 });

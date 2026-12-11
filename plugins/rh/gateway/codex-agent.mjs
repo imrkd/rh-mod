@@ -52,7 +52,15 @@ export async function runCodexSession(route, request, events, signal) {
   const messages = new Map(),
     completions = new Map(),
     codexResponses = new Set(),
-    autoReviews = new Map();
+    autoReviews = new Map(),
+    fileChanges = new Map();
+  const rememberFileChanges = (itemId, changes) => {
+    if (!itemId || !Array.isArray(changes)) return;
+    fileChanges.set(
+      itemId,
+      changes.filter((c) => c && typeof c === 'object').map(({ path, kind }) => ({ path, kind })),
+    );
+  };
   let strictAutoReview = false;
   const codexUsage = createCodexUsage(!request.thread, events);
   const evidence = skillProbe((kind, key, body) => events.record?.(kind, key, body));
@@ -74,6 +82,7 @@ export async function runCodexSession(route, request, events, signal) {
     getSession: () => session,
     getTurn: () => turn,
     getAutoReview: (itemId) => (itemId ? autoReviews.get(itemId) : undefined),
+    getFileChanges: (itemId) => (itemId ? fileChanges.get(itemId) : undefined),
     isStrictAutoReview: () => strictAutoReview,
   });
   const { handleRequest, cancelPermission, cancelPermissionsForTool, cancelAllPermissions } = requests;
@@ -111,7 +120,9 @@ export async function runCodexSession(route, request, events, signal) {
         events.modelResumed?.();
       }
       if (method === 'item/started' && p.item?.type === 'reasoning') events.steps?.thinking();
+      if (method === 'item/fileChange/patchUpdated') rememberFileChanges(p.itemId, p.changes);
       if (method === 'item/started' && p.item?.id) {
+        if (p.item.type === 'fileChange') rememberFileChanges(p.item.id, p.item.changes);
         if (codexToolTypes.has(p.item.type)) events.toolOpened?.(p.item.id);
         events.steps?.started(p.item.id, codexStep(p.item, roots));
       }
@@ -120,7 +131,10 @@ export async function runCodexSession(route, request, events, signal) {
     if (method === 'turn/diff/updated' && id && (!turn || turn === id))
       events.steps?.edits(String(p.diff ?? '').trim() ? unifiedCounts(p.diff) : { added: 0, removed: 0 });
     if (method === 'item/completed' && belongsToTurn(id)) {
-      if (p.item?.id) cancelPermissionsForTool(p.item.id);
+      if (p.item?.id) {
+        fileChanges.delete(p.item.id);
+        cancelPermissionsForTool(p.item.id);
+      }
       if (p.item?.id && codexToolTypes.has(p.item.type)) events.toolFinished?.(p.item.id);
       evidence.codex(p.item);
       if (p.item?.id) events.steps?.finished(p.item.id, codexResult(p.item));
@@ -187,6 +201,7 @@ export async function runCodexSession(route, request, events, signal) {
       events.steps?.outputOmitted(step, bytes);
       if (method === 'item/started') events.toolOpened?.(step);
       if (method === 'item/completed') {
+        fileChanges.delete(step);
         cancelPermissionsForTool(step);
         events.toolFinished?.(step);
         events.steps?.finished(step, { failed: ['failed', 'declined'].includes(item?.status) });

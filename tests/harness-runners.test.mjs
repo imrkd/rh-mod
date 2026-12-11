@@ -1338,3 +1338,59 @@ test('runAntigravity masks credentials in permission denial errors while keeping
   assert.equal(prompts.length, 1);
   assert.ok(prompts[0].includes('Authorization: Bearer abc123'), prompts[0]);
 });
+
+test('Codex remembers fileChange paths from item/started for approval and drops them on item/completed', async (t) => {
+  const { root, writeBin } = await isolatedEnv(t);
+  await writeBin('codex', `
+    import { createInterface } from 'node:readline';
+    const send = (m) => console.log(JSON.stringify(m));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') send({ id: msg.id, result: {} });
+      else if (msg.method === 'config/read') send({ id: msg.id, result: { config: {} } });
+      else if (msg.method === 'model/list') send({ id: msg.id, result: { data: [{ id: 'test', displayName: 'Test', supportedReasoningEfforts: [] }] } });
+      else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: 'th-fc' }, model: 'test', modelProvider: 'openai' } });
+      else if (msg.method === 'turn/start') {
+        send({ id: msg.id, result: { turn: { id: 't-fc' } } });
+        send({ method: 'turn/started', params: { threadId: 'th-fc', turnId: 't-fc' } });
+        send({
+          method: 'item/started',
+          params: {
+            threadId: 'th-fc', turnId: 't-fc',
+            item: {
+              id: 'fc-1', type: 'fileChange', status: 'inProgress',
+              changes: [{ path: '/proj/alpha.txt', kind: { type: 'add' }, diff: '+a\\n' }],
+            },
+          },
+        });
+        send({ id: 'perm-1', method: 'item/fileChange/requestApproval', params: { threadId: 'th-fc', turnId: 't-fc', itemId: 'fc-1' } });
+      } else if (msg.id === 'perm-1') {
+        send({
+          method: 'item/completed',
+          params: {
+            threadId: 'th-fc', turnId: 't-fc',
+            item: { id: 'fc-1', type: 'fileChange', status: 'completed', changes: [] },
+          },
+        });
+        // Re-requesting with the same itemId after item/completed must not reuse the dropped fileChange entry.
+        send({ id: 'perm-2', method: 'item/fileChange/requestApproval', params: { threadId: 'th-fc', turnId: 't-fc', itemId: 'fc-1' } });
+      } else if (msg.id === 'perm-2') {
+        send({ method: 'item/completed', params: { threadId: 'th-fc', turnId: 't-fc', item: { id: 'm-1', type: 'agentMessage', phase: 'final_answer', text: 'Done' } } });
+        send({ method: 'turn/completed', params: { threadId: 'th-fc', turn: { id: 't-fc', status: 'completed' } } });
+      }
+    }
+  `);
+  const descriptions = [];
+  const events = {
+    ...stubEvents(),
+    permission: async (description) => {
+      descriptions.push(description);
+      return { allowed: true };
+    },
+  };
+  const out = await runHarness({ adapter: 'Codex', model: 'test' }, { root, projectRoot: root, message: 'edit' }, events, new AbortController().signal);
+  assert.equal(out.reply, 'Done');
+  assert.equal(descriptions.length, 2);
+  assert.match(descriptions[0], /add \/proj\/alpha\.txt/);
+  assert.equal(descriptions[1].includes('/proj/alpha.txt'), false, 'expected fileChange entry to be dropped on item/completed: ' + descriptions[1]);
+});

@@ -21,15 +21,13 @@ export function permissionWaitMs(events, end) {
 }
 
 const SHORT_RULE_LIMIT = 120;
+const RAW_INPUT_LIMIT = 8000;
 const CONTROL_CHARS = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
 const cleanLine = (value) => String(value ?? '').replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
 
-function clipRule(text) {
+function fitRule(text) {
   const cleaned = cleanLine(text);
-  if (!cleaned) return { shown: '', shortRule: false };
-  return cleaned.length <= SHORT_RULE_LIMIT
-    ? { shown: cleaned, shortRule: true }
-    : { shown: cleaned.slice(0, SHORT_RULE_LIMIT - 1) + '…', shortRule: false };
+  return cleaned && cleaned.length <= SHORT_RULE_LIMIT ? cleaned : '';
 }
 
 function formatCommandPrefix(parts) {
@@ -69,23 +67,22 @@ export function codexCommandChoices(params = {}) {
   const rules = [];
   let hasSession = false;
   const addExecAmendment = (amendment) => {
-    const prefix = formatCommandPrefix(amendment);
-    const { shown, shortRule } = clipRule(prefix);
+    const shown = fitRule(formatCommandPrefix(amendment));
     if (!shown) return;
     rules.push({
       label: 'Codex: always allow commands starting with `' + shown + '`',
-      shortRule,
+      shortRule: true,
       reply: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } } },
     });
   };
   const addNetworkAmendment = (amendment) => {
     if (!amendment || typeof amendment.host !== 'string' || !['allow', 'deny'].includes(amendment.action)) return;
-    const { shown, shortRule } = clipRule(amendment.host);
+    const shown = fitRule(amendment.host);
     if (!shown) return;
     const denies = amendment.action === 'deny';
     rules.push({
       label: 'Codex: always ' + (denies ? 'deny' : 'allow') + ' host `' + shown + '`',
-      shortRule,
+      shortRule: true,
       ...(denies ? { denies: true } : {}),
       reply: { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: amendment } } },
     });
@@ -165,17 +162,17 @@ function formatClaudeSuggestion(suggestion) {
       .map((r) => (typeof r.ruleContent === 'string' && r.ruleContent.trim()
         ? r.toolName.trim() + '(' + r.ruleContent.trim() + ')'
         : r.toolName.trim()));
-    if (!formatted.length) return null;
-    const { shown, shortRule } = clipRule(formatted.join(', '));
+    if (!formatted.length || formatted.length !== rules.length) return null;
+    const shown = fitRule(formatted.join(', '));
+    if (!shown) return null;
     const verb = suggestion.type === 'removeRules'
       ? 'remove rule'
       : suggestion.behavior === 'deny' ? 'deny' : suggestion.behavior === 'ask' ? 'ask for' : 'allow';
     const hasScopedContent = suggestion.type === 'addRules' &&
-      rules.length === formatted.length &&
       rules.every((r) => typeof r.ruleContent === 'string' && r.ruleContent.trim());
     return {
       label: 'Claude: ' + verb + ' `' + shown + '` ' + dest,
-      shortRule: Boolean(shortRule && hasScopedContent),
+      shortRule: Boolean(hasScopedContent),
     };
   }
   if (suggestion.type === 'setMode' && typeof suggestion.mode === 'string' && suggestion.mode.trim()) {
@@ -190,15 +187,16 @@ function formatClaudeSuggestion(suggestion) {
     return { label: 'Claude: ' + modePhrase + ' ' + dest, shortRule: false };
   }
   if (['addDirectories', 'removeDirectories'].includes(suggestion.type)) {
-    const dirs = (Array.isArray(suggestion.directories) ? suggestion.directories : [])
-      .filter((d) => typeof d === 'string' && d.trim());
-    if (!dirs.length) return null;
-    const { shown, shortRule } = clipRule(dirs.join(', '));
+    const rawDirs = Array.isArray(suggestion.directories) ? suggestion.directories : [];
+    const dirs = rawDirs.filter((d) => typeof d === 'string' && d.trim());
+    if (!dirs.length || dirs.length !== rawDirs.length) return null;
+    const shown = fitRule(dirs.join(', '));
+    if (!shown) return null;
     const noun = dirs.length === 1 ? 'directory' : 'directories';
     const verb = suggestion.type === 'removeDirectories' ? 'remove ' + noun : 'allow ' + noun;
     return {
       label: 'Claude: ' + verb + ' `' + shown + '` ' + dest,
-      shortRule: Boolean(shortRule && suggestion.type === 'addDirectories'),
+      shortRule: suggestion.type === 'addDirectories',
     };
   }
   return null;
@@ -218,6 +216,36 @@ export function claudePermissionChoices(suggestions, input) {
   return finalizeNativeChoices(entries);
 }
 
+function formatFileChanges(changes) {
+  if (!Array.isArray(changes)) return [];
+  const lines = [];
+  for (const change of changes) {
+    const path = typeof change?.path === 'string' ? change.path.trim() : '';
+    if (!path) continue;
+    const kind = typeof change.kind === 'string' ? change.kind.trim()
+      : typeof change.kind?.type === 'string' ? change.kind.type.trim() : '';
+    const movePath = typeof change.kind?.move_path === 'string' ? change.kind.move_path.trim() : '';
+    const target = kind === 'update' && movePath ? path + ' -> ' + movePath : path;
+    lines.push(kind ? kind + ' ' + target : target);
+  }
+  return lines;
+}
+
+function summarizeRawInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+  let json;
+  try {
+    json = JSON.stringify(raw);
+  } catch {
+    return '';
+  }
+  if (!json || json === '{}') return '';
+  if (json.length <= RAW_INPUT_LIMIT) return json;
+  const head = Math.floor(RAW_INPUT_LIMIT * 3 / 4);
+  const tail = RAW_INPUT_LIMIT - head;
+  return json.slice(0, head) + '…' + json.slice(-tail);
+}
+
 // Only store the action the person is deciding. Never persist whole protocol requests or credentials.
 export function describePermission(method, params, context = {}) {
   const call = params.toolCall || {};
@@ -230,18 +258,33 @@ export function describePermission(method, params, context = {}) {
     execute: 'Run',
     fetch: 'Fetch',
   }[call.kind];
-  let title = call.title || params.reason || method;
+  const fileChanges = formatFileChanges(context.fileChanges);
+  let title = call.title || params.reason ||
+    (method === 'item/fileChange/requestApproval' && fileChanges.length ? 'File changes' : method);
   if (operation && !title.toLowerCase().startsWith(operation.toLowerCase()))
     title = operation + ' · ' + title;
+  const knownRaw = [
+    raw.Path,
+    raw.path,
+    raw.file_path,
+    raw.url,
+    raw.pattern,
+    raw.command,
+    raw.CommandLine,
+  ].map((v) => (Array.isArray(v) ? (v.length ? JSON.stringify(v) : '') : v))
+    .filter((v) => typeof v === 'string' && v.trim());
+  const rawSummary = knownRaw.length ? '' : summarizeRawInput(raw);
   const command = params.command || raw.command || raw.CommandLine;
   const fields = [
     title,
+    ...fileChanges,
     ...(call.locations || []).map((l) => l.path),
     raw.Path,
     raw.path,
     raw.file_path,
     raw.url,
     raw.pattern,
+    rawSummary,
     params.grantRoot,
     params.cwd,
     Array.isArray(command) ? JSON.stringify(command) : command,

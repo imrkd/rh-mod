@@ -136,10 +136,10 @@ const secretWord = '(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?k
 const secrets = [
   // --token abc, --api-key=abc, -p abc for a password flag
   [new RegExp('(?<![\\w.-])(--?[\\w-]*' + secretWord + '[\\w-]*(?:=|\\s+))(?:"[^"]*"|\'[^\']*\'|\\S+)', 'gi'), '$1' + HIDDEN],
-  // API_TOKEN=abc, password: abc
-  [new RegExp('\\b([\\w.-]*' + secretWord + '[\\w.-]*\\s*[=:]\\s*)(?:"[^"]*"|\'[^\']*\'|[^\\s&"\']+)', 'gi'), '$1' + HIDDEN],
-  // Authorization: Bearer abc
-  [/\b((?:authorization|x-api-key)\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?)[^\s"']+/gi, '$1' + HIDDEN],
+  // API_TOKEN=abc, password: abc, "api_key":"abc"
+  [new RegExp('\\b([\\w.-]*' + secretWord + '[\\w.-]*["\']?\\s*[=:]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|[^\\s&"\'}\\]]+)', 'gi'), '$1' + HIDDEN],
+  // Authorization: Bearer abc, "authorization":"Bearer abc"
+  [/\b((?:authorization|x-api-key)["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+/gi, '$1' + HIDDEN],
   [/\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1' + HIDDEN],
   // https://user:password@host
   [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1' + HIDDEN + '@'],

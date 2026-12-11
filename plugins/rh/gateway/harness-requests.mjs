@@ -23,6 +23,7 @@ export function createHarnessRequests({
   getSession,
   getTurn,
   getAutoReview,
+  getFileChanges,
   isStrictAutoReview,
 }) {
   const pendingRequests = new Map();
@@ -105,6 +106,9 @@ export function createHarnessRequests({
         throw Error('Codex did not offer a one-time approval for this action.');
       const strictAutoReview = Boolean(codex && isStrictAutoReview?.());
       const autoReview = codex ? getAutoReview?.(p.itemId) : undefined;
+      const fileChanges = codex && r.method === 'item/fileChange/requestApproval'
+        ? getFileChanges?.(p.itemId)
+        : undefined;
       let nativeChoices = [], denyDecision = 'decline';
       if (acp) {
         nativeChoices = acpPermissionChoices(p.options, adapter);
@@ -115,7 +119,7 @@ export function createHarnessRequests({
       } else {
         ({ choices: nativeChoices, denyDecision } = codexCommandChoices(p));
       }
-      const description = describePermission(r.method, p, { autoReview, strictAutoReview });
+      const description = describePermission(r.method, p, { autoReview, strictAutoReview, fileChanges });
       // Waiting is shown from the pending request. A decision does not replace the current step.
       const answer = resolvePermissionResult(
         await events.permission(description, reqSignal, publicPermissionChoices(nativeChoices)),
