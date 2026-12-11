@@ -15,7 +15,9 @@ import { permissionTarget } from '../plugins/rh/gateway/agent-permissions.mjs';
 import {
   acpResult, antigravityResult, changedLines, claudeResult, codexResult, stepLog, unifiedCounts,
 } from '../plugins/rh/gateway/agent-steps.mjs';
-import { finishTurn, setTurnActivity } from '../plugins/rh/gateway/turn-store.mjs';
+import { finishTurn, listNativeProgressObservations, setTurnActivity } from '../plugins/rh/gateway/turn-store.mjs';
+import { activityPage } from '../plugins/rh/gateway/observations.mjs';
+import { openDatabase } from '../plugins/rh/gateway/database.mjs';
 import { antigravityStep, stepLabel } from '../plugins/rh/activity-labels.js';
 import { compact } from '../plugins/rh/hooks/run-reading.js';
 
@@ -398,4 +400,39 @@ test('Antigravity schedule tool maps to Waiting on a timer', () => {
   }, '/project');
   assert.deepEqual(step, { action: 'wait' });
   assert.equal(stepLabel(step), 'Waiting on a timer');
+});
+
+test('refining a recorded step advances its progress cursor so native transcripts still receive it', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rh-mod-step-refine-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = await openDatabase(join(dir, 'activity.sqlite'));
+  t.after(() => db.close());
+  db.prepare("INSERT INTO agents(id,root,brief,route) VALUES('agent-1',?,'review',?)")
+    .run(dir, JSON.stringify({ harness: 'OpenCode', model: 'test' }));
+  db.prepare("INSERT INTO turns(id,agent,batch,input,state,created,started) VALUES(1,'agent-1','batch-1','review','running',100,100)").run();
+
+  const text = (rows) => rows.map((row) => Buffer.from(row.data).toString('utf8'));
+  const log = stepLog(db, 1);
+  log.started('call-bash', { action: 'run' });
+  const first = listNativeProgressObservations(db, 1, 0);
+  assert.deepEqual(text(first), ['Running a command']);
+  const afterFirst = first.at(-1).id;
+
+  // Refining once after wait-native-progress already polled must advance rowid past afterFirst.
+  log.started('call-bash', { action: 'run', target: 'npm test' });
+  const second = listNativeProgressObservations(db, 1, afterFirst);
+  assert.deepEqual(text(second), ['Running npm test']);
+  const afterSecond = second.at(-1).id;
+  assert.ok(afterSecond > afterFirst);
+
+  // Refining a second time on the newest row must still advance rowid (never reusing the deleted rowid).
+  log.started('call-bash', { action: 'run', target: 'npm test -- export' });
+  const third = listNativeProgressObservations(db, 1, afterSecond);
+  assert.deepEqual(text(third), ['Running npm test -- export']);
+  assert.ok(third.at(-1).id > afterSecond);
+
+  // The activity screen still shows a single refined step with no duplicates.
+  const page = activityPage(db, dir, 'batch-1', 'agent-1');
+  const calls = page.events.filter((event) => event.kind === 'tool-call');
+  assert.deepEqual(calls.map((event) => event.body), ['Running npm test -- export']);
 });

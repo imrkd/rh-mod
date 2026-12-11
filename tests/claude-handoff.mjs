@@ -83,7 +83,9 @@ export async function check(base, working = false, scenario = 'single') {
   const resumeReturn = join(base, 'resume-native-return');
   const carrierGate = join(base, 'finish-carrier');
   const nextCarrierPrompt = 'Check the other caller. fixture:steps fixture:until=' + carrierGate;
-  const answerGate = sharedWorktree ? join(base, 'resume-opencode-answer') : '';
+  const answerGate = sharedWorktree || scenario === 'parallel' || scenario === 'send-message'
+    ? join(base, 'resume-opencode-answer') : '';
+  if (scenario === 'send-message') writeFileSync(answerGate, '');
   const caller = join(trial, 'reporting-api/caller.txt');
   writeFileSync(caller, 'The existing caller awaits the export result.');
   if (monitorBusy) writeFileSync(join(trial, 'reporting-api/wait-for-return.sh'), `
@@ -101,6 +103,7 @@ exit 7
   let terminal, proxy, releaseNative = () => {};
   const releaseRows = () => {
     if (answerGate) writeFileSync(answerGate, '');
+    if (carrier || monitorBusy) writeFileSync(carrierGate, '');
     releaseNative();
   };
   try {
@@ -142,14 +145,8 @@ exit 7
       RH_MOD_FIXTURE_GATE: resumeReturn,
       RH_MOD_TEST_LOG: join(base, 'harness-events.jsonl'),
       ...(unlisted ? { RH_MOD_TEST_OPENCODE_MODELS: 'zai/glm-5.3\nfixture/below-fold' } : {}),
-      // Keep both live rows available until the layout and usage assertions finish.
-      ...(answerGate ? { RH_MOD_TEST_ANSWER_GATE: answerGate } : {
-        RH_MOD_TEST_ANSWER_DELAY_MS: {
-          parallel: '1200',
-          'send-message': '1800',
-          'monitor-busy': '800',
-        }[scenario] || '300',
-      }),
+      // Gate scenarios that inspect running state on a real file signal instead of a fixed sleep.
+      ...(answerGate ? { RH_MOD_TEST_ANSWER_GATE: answerGate } : { RH_MOD_TEST_ANSWER_DELAY_MS: '300' }),
       ...(scenario === 'send-message' ? { CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: '0' } : {}),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1', DISABLE_AUTOUPDATER: '1',
     };
@@ -382,7 +379,8 @@ exit 7
         assert.equal(received().length, 1);
         assert.match(textOf(received().at(-1)), /OpenCode fixture answer/);
         assert.doesNotMatch(JSON.stringify(received().at(-1).input), new RegExp(`<task-id>${id}<`));
-        assert.match(await terminal.text(), /Monitor event:.*finished/);
+        await terminal.waitFor(/Monitor event:.*finished/,
+          { label: 'Monitor event finish rendered in terminal' });
         await terminal.waitFor(() => new RegExp(`agent_completion agentId=${id} .*exitPath=completed`).test(logText()),
           { label: 'the native carrier is ready to resume' });
         if (scenario === 'carrier') {
@@ -432,7 +430,7 @@ exit 7
         await openAgentsTab();
         await click('Start assignment');
         await terminal.waitFor('Message GLM 5.3');
-        await fillPane('follow-up', 'Message GLM 5.3', 'Review the export API.');
+        await fillPane('follow-up', 'Message GLM 5.3', 'Review the export API. fixture:until=' + carrierGate);
         terminal.write('\x1b');
         await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
           { label: 'return focus from the Agent pane while the shell tool is held' });
@@ -444,6 +442,7 @@ exit 7
         await terminal.waitFor(() => nativeAddresses().length === 1 && turns().at(-1)?.state === 'running',
           { label: 'the pane follow-up starts a native task while the foreground tool is held' });
         await captureAgentRow('carrier-busy', 'OpenCode · GLM 5.3', /\d+s/, 'Start assignment');
+        writeFileSync(carrierGate, '');
         await terminal.waitFor(() => turns().at(-1)?.state === 'done' && disposition() !== 'pending',
           { label: 'the result is offered while the shell tool is held' });
         // Past finish-notices.js's 5s offer window: busy conversation must keep it offering.
@@ -460,7 +459,8 @@ exit 7
         const all = noCarrierRequests();
         assert.equal(all.filter(reported).length, 1);
         assert.doesNotMatch(JSON.stringify(all.map(e => e.input)), /rh-mod-return-[\da-f-]+/);
-        assert.match(await terminal.text(), /Monitor event:.*finished/);
+        await terminal.waitFor(/Monitor event:.*finished/,
+          { label: 'Monitor event finish rendered in terminal' });
         console.log('PASS · monitor-busy through a held foreground shell tool in the installed Claude binary.');
         return;
       }
@@ -728,6 +728,7 @@ exit 7
         if (follow) {
           await terminal.waitFor(() => events(audit).some(reported), { label: 'first automatic reply' });
           titleBeforeFollowUp = taskTitle();
+          if (scenario === 'send-message') rmSync(answerGate, { force: true });
           if (reopen) {
             await terminal.waitFor(view => view.includes(REPORT), { label: 'first reply recorded before restart' });
             writeFileSync(join(base, 'before-restart.txt'), await terminal.text());
@@ -744,7 +745,13 @@ exit 7
             await terminal.waitFor(() => turns().length === 2 && turns()[1].state === 'running',
               { label: 'the second turn is running' });
             await captureAgentRow('resumed-row', 'OpenCode · GLM 5.3', /\b[123]s(?: · ↓ ≥?[\d.,]+k? tok)?$/);
+            writeFileSync(answerGate, '');
           }
+        }
+        if (scenario === 'parallel') {
+          await terminal.waitFor(() => turns().length === 2 && turns().every(t => t.state === 'running'),
+            { label: 'both parallel agents are running simultaneously' });
+          writeFileSync(answerGate, '');
         }
         if (scenario === 'correction') await say('Correct the native task.');
         if (scenario === 'permission') {
@@ -756,6 +763,8 @@ exit 7
         await terminal.waitFor(() => events(audit).filter(reported)
           .reduce((total, e) => total + (scenario === 'parallel' ? textOf(e).split('\n').filter(line => line.startsWith(REPORT)).length : 1), 0) >= count,
         { label: 'all automatic replies', timeoutMs: 30000 });
+        await terminal.waitFor(scenario === 'failed' ? /Agent ".*" failed: Fixture agent failed/ : /Agent ".*" finished/,
+          { label: 'agent completion rendered in terminal' });
       }
       await terminal.pump(300);
     } finally {

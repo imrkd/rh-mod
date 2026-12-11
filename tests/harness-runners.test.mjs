@@ -11,6 +11,7 @@ import { withCodexAppServer } from '../plugins/rh/gateway/codex-app-server.mjs';
 import { steerOpenCode } from '../plugins/rh/gateway/opencode-steering.mjs';
 import { UnknownOutcome } from '../plugins/rh/gateway/turn-lifecycle.mjs';
 import { agyModelRequest, modelIdentity } from '../plugins/rh/models.js';
+import { stepLabel } from '../plugins/rh/activity-labels.js';
 import { CodexTurnUsage } from '../plugins/rh/gateway/wire.mjs';
 
 async function isolatedEnv(t) {
@@ -1230,4 +1231,55 @@ test('Antigravity editor mode mounts PreToolUse hook without steering and does n
   const seen = JSON.parse(await readFile(seenFile, 'utf8'));
   assert.equal(seen.hasPreToolUse, true);
   assert.equal(seen.opencodeConfig, null);
+});
+
+test('ACP defers targetless pending tool_call until its target or active status arrives', async (t) => {
+  const { root, writeBin } = await isolatedEnv(t);
+  const file = join(root, 'src/agents.ts');
+  await writeBin('opencode', `
+    import { createInterface } from 'node:readline';
+    const send = (m) => console.log(JSON.stringify({ jsonrpc: '2.0', ...m }));
+    const upd = (update) => send({ method: 'session/update', params: { sessionId: 's-pending', update } });
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') send({ id: msg.id, result: { protocolVersion: 1 } });
+      else if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: 's-pending' } });
+      else if (msg.method === 'session/prompt') {
+        upd({ sessionUpdate: 'tool_call', toolCallId: 'call_bash', name: 'bash', title: 'bash', kind: 'execute', status: 'pending', locations: [], rawInput: {} });
+        upd({ sessionUpdate: 'tool_call_update', toolCallId: 'call_bash', status: 'in_progress', kind: 'execute', title: 'bash', locations: [], rawInput: { command: 'npm test -- export' } });
+        upd({ sessionUpdate: 'tool_call_update', toolCallId: 'call_bash', status: 'completed', locations: [] });
+        upd({ sessionUpdate: 'tool_call', toolCallId: 'call_edit', name: 'edit', title: 'edit', kind: 'edit', status: 'pending', locations: [], rawInput: {} });
+        upd({ sessionUpdate: 'tool_call_update', toolCallId: 'call_edit', status: 'cancelled', locations: [] });
+        upd({ sessionUpdate: 'tool_call', toolCallId: 'call_read', name: 'read', title: 'read', kind: 'read', status: 'pending', locations: [{ path: ${JSON.stringify(file)} }], rawInput: {} });
+        upd({ sessionUpdate: 'tool_call_update', toolCallId: 'call_read', status: 'completed', locations: [{ path: ${JSON.stringify(file)} }] });
+        upd({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All steps observed.' } });
+        send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+    }
+  `);
+  const recorded = [];
+  const events = {
+    ...stubEvents(),
+    steps: {
+      started: (id, step) => recorded.push(['started', id, stepLabel(step)]),
+      finished: (id, result) => recorded.push(['finished', id, Boolean(result?.failed)]),
+    },
+  };
+  const out = await runHarness(
+    { adapter: 'OpenCode', model: '' },
+    { root, projectRoot: root, message: 'check' },
+    events,
+    new AbortController().signal,
+  );
+  assert.equal(out.reply, 'All steps observed.');
+  assert.deepEqual(recorded, [
+    ['started', 'call_bash', 'Running npm test -- export'],
+    ['started', 'call_bash', 'Running npm test -- export'],
+    ['finished', 'call_bash', false],
+    ['started', 'call_edit', 'Editing a file'],
+    ['finished', 'call_edit', true],
+    ['started', 'call_read', 'Reading src/agents.ts'],
+    ['started', 'call_read', 'Reading src/agents.ts'],
+    ['finished', 'call_read', false],
+  ]);
 });

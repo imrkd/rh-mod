@@ -42,17 +42,17 @@ export function activityPage(db, root, run, agentId = '', owner = '', kind = 'al
     ), events AS (
       SELECT id turnId,agentId,agent,turn,
         CASE WHEN first THEN 'assignment' ELSE 'follow-up' END kind,
-        coalesce(started,created) at,'heading' eventKey,0 section,0 seq,NULL observationId
+        coalesce(started,created) at,'heading' eventKey,0 section,0 seq
       FROM numbered
       UNION ALL
-      SELECT t.id,t.agentId,t.agent,t.turn,o.kind,o.at,o.event_key,1,o.rowid,o.rowid
+      SELECT t.id,t.agentId,t.agent,t.turn,o.kind,o.at,o.event_key,1,o.rowid
       FROM numbered t JOIN observations o ON o.turn_id=t.id
       WHERE o.kind NOT IN ('accepted','dispatching','edit-total','tool-step')
       UNION ALL
-      SELECT id,agentId,agent,turn,'reply',coalesce(ended,started,created),'reply',2,0,NULL
+      SELECT id,agentId,agent,turn,'reply',coalesce(ended,started,created),'reply',2,0
       FROM numbered WHERE hasReply
       UNION ALL
-      SELECT id,agentId,agent,turn,state,coalesce(ended,started,created),'error',3,0,NULL
+      SELECT id,agentId,agent,turn,state,coalesce(ended,started,created),'error',3,0
       FROM numbered WHERE state IN ('failed','unknown') AND hasError
     )`;
   const args = [root, run, agentId, agentId, owner, owner];
@@ -76,12 +76,12 @@ export function activityPage(db, root, run, agentId = '', owner = '', kind = 'al
   const byTurn = new Map(turns.map(turn => [turn.turnId, turn]));
   const observation = db.prepare(`SELECT substr(CAST(o.body AS BLOB),1,?) data,length(CAST(o.body AS BLOB)) size,s.body stepBody FROM observations o
     LEFT JOIN observations s ON s.turn_id=o.turn_id AND s.kind='tool-step' AND s.event_key=o.event_key AND o.kind='tool-call'
-    WHERE o.rowid=?`);
+    WHERE o.turn_id=? AND o.kind=? AND o.event_key=?`);
   const reply = db.prepare('SELECT substr(CAST(reply AS BLOB),1,?) data,length(CAST(reply AS BLOB)) size FROM turns WHERE id=?');
   const error = db.prepare('SELECT substr(CAST(error AS BLOB),1,?) data,length(CAST(error AS BLOB)) size FROM turns WHERE id=?');
   const items = rows.map(row => {
     const content = row.section === 0 ? byTurn.get(row.turnId)
-      : row.section === 1 ? observation.get(previewBytes + 4, row.observationId)
+      : row.section === 1 ? observation.get(previewBytes + 4, row.turnId, row.kind, row.eventKey)
         : (row.section === 2 ? reply : error).get(previewBytes + 4, row.turnId);
     const chunk = row.section === 0 ? { body: content.body, ...(content.more ? { more: content.more } : {}) } :
       messageChunk(content, 0, previewBytes);

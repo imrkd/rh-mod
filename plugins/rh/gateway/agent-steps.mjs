@@ -108,6 +108,10 @@ const facts = (step) => ({
 export function stepLog(db, turn) {
   const write = db.prepare(`INSERT INTO observations(turn_id,kind,event_key,body,at) VALUES(?,?,?,?,?)
     ON CONFLICT(turn_id,kind,event_key) DO UPDATE SET body=excluded.body`);
+  // Advance rowid atomically when refining a tool-call label so wait-native-progress
+  // (which polls by `rowid > after`) still delivers the refined label to the native transcript.
+  const refineCall = db.prepare(`UPDATE observations SET rowid=(SELECT max(rowid)+1 FROM observations), body=?
+    WHERE turn_id=? AND kind='tool-call' AND event_key=?`);
   const show = (label) => setTurnActivity(db, turn, label);
   const open = new Map(), closed = new Set(), omitted = new Map();
   const annotate = db.prepare(`UPDATE observations SET body=json_set(body,'$.outputOmittedBytes',?)
@@ -121,7 +125,7 @@ export function stepLog(db, turn) {
       if ((ifMissing && prior) || prior?.label === label) return;
       const at = prior?.at ?? Date.now();
       open.set(key, { step, label, at });
-      write.run(turn, 'tool-call', key, label, at);
+      if (!prior || !refineCall.run(label, turn, key).changes) write.run(turn, 'tool-call', key, label, at);
       write.run(turn, 'tool-step', key, JSON.stringify({ ...facts(step), ...omission(key) }), at);
       show(label.slice(0, 240));
     },

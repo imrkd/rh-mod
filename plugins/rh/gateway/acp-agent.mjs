@@ -161,8 +161,14 @@ export async function runAcpSession(route, request, events, signal, editorSettin
         const given = ([, value]) => value != null && (typeof value !== 'object' || Object.keys(value).length > 0);
         const call = { ...toolCalls.get(u.toolCallId), ...Object.fromEntries(Object.entries(u).filter(given)) };
         toolCalls.set(u.toolCallId, call);
-        events.steps?.started(u.toolCallId, acpStep(call, roots));
-        if (['completed', 'failed', 'cancelled', 'rejected'].includes(u.status)) {
+        const terminal = ['completed', 'failed', 'cancelled', 'rejected'].includes(u.status);
+        const step = acpStep(call, roots);
+        // ACP harnesses announce a tool call as `pending` with empty inputs before its target arrives.
+        // Wait for a target, active execution, or completion so transcripts receive the real step.
+        if (call.status !== 'pending' || terminal || step?.target || step?.paths?.length) {
+          events.steps?.started(u.toolCallId, step);
+        }
+        if (terminal) {
           toolCalls.delete(u.toolCallId);
           events.steps?.finished(u.toolCallId, u.status === 'completed' ? acpResult(u) : { failed: true });
         }
