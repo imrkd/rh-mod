@@ -15,6 +15,8 @@ Ask Claude to hand off a code review, a second opinion, or a parallel edit—for
 - **Isolated parallel edits** — Run agents in isolated Git worktrees and get a branch back for Claude to review and merge.
 - **Named agents** — Save a harness, model, and effort level under a short name like `reviewer`.
 
+**How Claude picks an agent.** If you name a harness, model or saved agent, Claude uses exactly that and never swaps it for another. Otherwise it chooses. Each model it can launch comes with three signals: its price per million tokens (from models.dev), a general engineering score (from OpenRouter's model index), and how much of that plan's allowance you've already used. Claude picks the cheapest model that's capable enough for the job. It spends more when a wrong answer would be costly and avoids allowances that are nearly used up. For a review or second opinion, it picks a different model family from whoever wrote the work, Claude included.
+
 ## Install
 
 In Claude Code:
