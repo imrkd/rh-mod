@@ -1864,6 +1864,32 @@ test('session.end cancels the agent-types refresh timer and startSession cancels
   assert.equal(isMonitorActive(), false);
 });
 
+test('startup with the gateway reporting nodeHelp shows the toast once per session', async () => {
+  const f = fixture();
+  const toasts = [];
+  f.host.ui.toast = (text, options) => { toasts.push({ text, options }); };
+  f.host.command = { register: async () => ({ dispose: async () => {} }) };
+  f.host.tool.register = async () => ({ dispose: async () => {} });
+  f.host.session.identity = async () => ({ kind: 'claude.ai', accountId: 'acct-1', organizationId: 'org-1' });
+  f.host.session.usage = async () => ({ rateLimits: [{ kind: 'five_hour', percentUsed: 10, resetsAt: Date.now() + 3600000 }] });
+  f.host.process.run = async () => ({ exitCode: 1, stdout: '', stderr: 'No such built-in module: node:sqlite' });
+
+  await f.dispatch('session.start', { cwd: '/project', surface: 'terminal', isInteractive: true });
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(toasts.length, 1, 'nodeHelp toast is shown once despite multiple failing startup callers');
+  assert.match(toasts[0].text, /Node\.js 22\.13/);
+  assert.ok((toasts[0].options?.timeoutMs ?? 0) >= 8000, 'nodeHelp toast stays visible long enough to read');
+
+  // After a session ends and a new session starts, the help is shown once again for the new session.
+  await f.dispatch('session.end', { sessionId: 'chat-1', reason: 'clear' });
+  await f.dispatch('classic.SessionStart', { hook_event_name: 'SessionStart', source: 'clear', session_id: 'chat-2', cwd: '/project', transcript_path: '' });
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(toasts.length, 2, 'new session shows the nodeHelp toast once again');
+  assert.match(toasts[1].text, /Node\.js 22\.13/);
+});
+
 test('a second host cannot claim Monitor delivery while a lower report hook decides to consume it', async () => {
   const f = fixture(), entered = deferred(), exit = deferred();
   await registerAgentTypes(f.host);

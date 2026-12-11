@@ -23,7 +23,20 @@ export async function trackAgentScroll(_, e, next) {
   return result;
 }
 
+let sessionState = 'idle';
+let activeSessionId;
+
+async function beginSession($) {
+  sessionState = 'active';
+  const id = $.session.id().then(value => { if (sessionState === 'active') activeSessionId = value; }).catch(() => {});
+  const started = startSession($), types = registerAgentTypes($);
+  measureAllowanceAtStart($);
+  await Promise.all([id, started, types]);
+}
+
 export function register(on) {
+  sessionState = 'idle';
+  activeSessionId = undefined;
   on('ui.focus', { requestId: PANE }, (_, e, next) => {
     setFocusedPaneElement(e.element);
     return next(e);
@@ -43,15 +56,24 @@ export function register(on) {
   on('prompt.submit', ($, e, next) =>
     withPersonActions($, e, e => finishNotice($, e, next) ?? next(e))).catch(catchFinishNotice);
   on('session.end', async ($, e, next) => {
+    sessionState = 'ended';
+    activeSessionId = undefined;
     await endSession($, e.sessionId);
     return next(e);
   });
   on('ui.close', { id: PANE }, paneClosed);
   on('session.measure', measureAllowance);
   on('session.start', async ($, e, next) => {
-    const started = startSession($), types = registerAgentTypes($);
-    measureAllowanceAtStart($);
-    await Promise.all([started, types]);
+    await beginSession($);
+    return next(e);
+  });
+  on('classic.SessionStart', async ($, e, next) => {
+    const restart = e.source === 'clear' || e.source === 'resume' || e.source === 'fork' ||
+      (e.source === 'startup' && sessionState === 'ended');
+    if (restart) {
+      if (sessionState === 'active') await endSession($, activeSessionId);
+      await beginSession($);
+    }
     return next(e);
   });
   on('prompt.autocomplete', {text:/^\/rh(?:[ \t]|$)/i}, completeCommand);

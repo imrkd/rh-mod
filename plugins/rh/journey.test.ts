@@ -724,3 +724,121 @@ test('desktop-hosted session with an empty roster requests the pane, stays silen
   expect(bridgeReply.isTextDisplayOnly).toBe(true);
   expect(bridgeReply.text).toBe('No active agents in this chat. Start one with `/rh ask <target> <task>`.');
 });
+
+test('after session.end with reason clear and classic.SessionStart, allowance measuring and agent-type refresh resume for the new session', async ($, on) => {
+  mock.store(on);
+  const clock = mock.clock(on);
+  let sessionId = 'session-one';
+  const allowanceCalls: Array<{ action: string; session: string }> = [];
+  let modelCalls = 0;
+  on('session.start', (_, e) => ({ cwd: e.cwd }));
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }));
+  on('session.measure', (_, e) => ({ changed: e.changed }));
+  on('classic.SessionStart', () => ({}));
+  on('command.register', (_, e) => ({ value: { command: e.name } }));
+  on('tool.register', (_, e) => ({ value: { tool: 'mcp__rh__' + e.name } }));
+  on('agent.register', (_, e) => ({ value: { agent: 'rh:' + e.name } }));
+  on('agent.list', () => ({ value: [] }));
+  const resetsAt = new Date(Date.now() + 3600000).toISOString();
+  const wait = async (ready: () => boolean) => {
+    for (let i = 0; i < 50 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  };
+  on('session.id', () => ({ value: sessionId }));
+  on('session.root', () => ({ value: '/test/project' }));
+  on('session.identity', () => ({ value: { kind: 'claude.ai', accountId: 'acct-1', organizationId: 'org-1', isVerified: true } }));
+  on('session.usage', () => ({ value: { startedAt: Date.now(), context: { window: 200000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 15, resetsAt }] } }));
+  on('process.run', (_, e) => {
+    const op = e.argv.at(-1);
+    const body = JSON.parse(e.init?.stdin || '{}');
+    if (op === 'claude-session-allowance') {
+      allowanceCalls.push({ action: body.action, session: body.session });
+      return { value: { exitCode: 0, stdout: JSON.stringify({ accepted: true, readings: [], samples: [] }), stderr: '' } };
+    }
+    if (op === 'agent-models') {
+      modelCalls++;
+      return { value: { exitCode: 0, stdout: JSON.stringify({ models: [{ harness: 'Codex', model: 'gpt-6.2-sol' }], sources: { Codex: 'picker' } }), stderr: '' } };
+    }
+    return { value: { exitCode: 0, stdout: JSON.stringify([]), stderr: '' } };
+  });
+
+  await $.session.start({ cwd: '/test/project', surface: 'terminal', isInteractive: true });
+  await wait(() => allowanceCalls.some(c => c.action === 'bind' && c.session === 'session-one'));
+  expect(allowanceCalls).toEqual([{ action: 'bind', session: 'session-one' }]);
+  expect(modelCalls).toBeGreaterThan(0);
+
+  await $.session.end({ reason: 'clear', sessionId: 'session-one', resume: { id: 'session-one' } });
+  expect(allowanceCalls).toEqual([
+    { action: 'bind', session: 'session-one' },
+    { action: 'end', session: 'session-one' },
+  ]);
+
+  sessionId = 'session-two';
+  await $.classic.SessionStart({ source: 'clear', session_id: 'session-two' });
+  await wait(() => allowanceCalls.some(c => c.action === 'bind' && c.session === 'session-two'));
+  expect(allowanceCalls).toEqual([
+    { action: 'bind', session: 'session-one' },
+    { action: 'end', session: 'session-one' },
+    { action: 'bind', session: 'session-two' },
+  ]);
+
+  await $.session.measure({
+    context: { window: 200000 },
+    changed: ['rateLimits'],
+    rateLimits: [{ kind: 'five_hour', percentUsed: 40, resetsAt }],
+  });
+  await wait(() => allowanceCalls.some(c => c.action === 'measure' && c.session === 'session-two'));
+  expect(allowanceCalls).toEqual([
+    { action: 'bind', session: 'session-one' },
+    { action: 'end', session: 'session-one' },
+    { action: 'bind', session: 'session-two' },
+    { action: 'measure', session: 'session-two' },
+  ]);
+
+  const modelsBeforeTimer = modelCalls;
+  await clock.advance(15 * 60000);
+  await wait(() => modelCalls > modelsBeforeTimer);
+  expect(modelCalls).toBeGreaterThan(modelsBeforeTimer);
+});
+
+test('startup with missing or old Node shows the nodeHelp toast once per session', async ($, on) => {
+  mock.store(on);
+  mock.clock(on);
+  let sessionId = 'node-help-session-1';
+  const toasts: Array<{ text: string; timeoutMs?: number }> = [];
+  const resetsAt = new Date(Date.now() + 3600000).toISOString();
+  const wait = async (ready: () => boolean) => {
+    for (let i = 0; i < 50 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  };
+  on('session.start', (_, e) => ({ cwd: e.cwd }));
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }));
+  on('classic.SessionStart', () => ({}));
+  on('command.register', (_, e) => ({ value: { command: e.name } }));
+  on('tool.register', (_, e) => ({ value: { tool: 'mcp__rh__' + e.name } }));
+  on('agent.register', (_, e) => ({ value: { agent: 'rh:' + e.name } }));
+  on('agent.list', () => ({ value: [] }));
+  on('ui.log', () => ({ value: undefined }));
+  on('session.id', () => ({ value: sessionId }));
+  on('session.root', () => ({ value: '/test/project' }));
+  on('session.identity', () => ({ value: { kind: 'claude.ai', accountId: 'acct-1', organizationId: 'org-1', isVerified: true } }));
+  on('session.usage', () => ({ value: { startedAt: Date.now(), context: { window: 200000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 15, resetsAt }] } }));
+  on('ui.toast', (_, e) => {
+    toasts.push({ text: e.text, timeoutMs: e.timeoutMs });
+    return { value: undefined };
+  });
+  on('process.run', () => ({
+    value: { exitCode: 1, stdout: '', stderr: 'No such built-in module: node:sqlite' },
+  }));
+
+  await $.session.start({ cwd: '/test/project', surface: 'terminal', isInteractive: true });
+  await wait(() => toasts.length >= 1);
+  expect(toasts.length).toBe(1);
+  expect(toasts[0].text).toContain('Node.js 22.13');
+  expect(toasts[0].timeoutMs).toBeGreaterThanOrEqual(8000);
+
+  await $.session.end({ reason: 'clear', sessionId, resume: { id: sessionId } });
+  sessionId = 'node-help-session-2';
+  await $.classic.SessionStart({ source: 'clear', session_id: sessionId });
+  await wait(() => toasts.length >= 2);
+  expect(toasts.length).toBe(2);
+  expect(toasts[1].text).toContain('Node.js 22.13');
+});

@@ -111,14 +111,14 @@ async function codexPickerModels(conn) {
   return codexModels(conn);
 }
 
-async function openCodePicker(config) {
+async function openCodePicker(config, timeout = 6000) {
   const env = {
     ...process.env,
     NO_COLOR: '1',
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     OPENCODE_DISABLE_AUTOUPDATE: '1',
   };
-  const opts = { env, timeout: 6000, maxBuffer: 1024 * 1024 };
+  const opts = { env, timeout, maxBuffer: 1024 * 1024 };
   const run = promisify(execFile);
   const metaAbort = new AbortController();
   let metaChild, output;
@@ -415,10 +415,10 @@ function agyErrorText(stdout, stderr) {
   return [parsedError, stderr, stdout].filter(Boolean).join('\n');
 }
 
-export async function agyPicker() {
+export async function agyPicker(timeout = 4000) {
   try {
     const { stdout, stderr } = await promisify(execFile)('agy', ['models'], {
-      timeout: 4000,
+      timeout,
       maxBuffer: 128 * 1024,
     });
     const families = new Map();
@@ -460,41 +460,37 @@ export async function recheckSignedOutHarness(adapter, { accounts, root, auth, b
       auth?.set('Codex', 'ready');
       return false;
     } catch (error) {
-      if (isSignedOutText(error?.message)) return true;
-      return true;
+      return isSignedOutText(error?.message);
     }
   }
   if (adapter === 'agy') {
-    const picker = await agyPicker();
+    const picker = await agyPicker(budget);
     if (picker.models?.length) {
       auth?.set('agy', 'ready');
       return false;
     }
-    return true;
+    return Boolean(picker.signedOut);
   }
   if (adapter === 'OpenCode') {
     try {
       const config = await openCodeConfig(root || process.cwd());
-      const models = await openCodePicker(config);
+      const models = await openCodePicker(config, budget);
       if (models.length || config.length) {
         auth?.set('OpenCode', 'ready');
-        return false;
       }
-      return true;
-    } catch {
-      return true;
+      return false;
+    } catch (error) {
+      return error instanceof SignedOutError || (!error?.killed && isSignedOutText(error?.message));
     }
   }
   if (adapter === 'Claude') {
     try {
       const result = await accounts?.inspectPrimary(AbortSignal.timeout(budget));
-      if (result && result.status !== 'signed-out') {
-        auth?.set('Claude', 'ready');
-        return false;
-      }
-      return true;
+      if (result?.status === 'signed-out') return true;
+      if (result) auth?.set('Claude', 'ready');
+      return false;
     } catch {
-      return true;
+      return false;
     }
   }
   return false;

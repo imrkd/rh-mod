@@ -2,7 +2,7 @@ import { findModel, namedModels, agentModelDisplayName, harnessDisplayName } fro
 import { accountTarget, harnessTarget, disabledMessage, routeTarget, toggleableHarnesses } from '../disabled-harnesses.js';
 import { signedOutMessage } from '../signed-out.js';
 import { hasModelPrice, hasModelScore, modelDescription, modelWithAllowance } from './model-signals.js';
-import { clearQuotaObserver, gateway, observeQuota } from './gateway.js';
+import { clearQuotaObserver, gateway, isNodeHelpError, observeQuota, showNodeHelpOnce } from './gateway.js';
 import { effortSupported, namedAgentName, namedAgentSnapshot, namedAgentRouteModel } from './named-agent-store.js';
 
 const prefix = 'rh:';
@@ -490,9 +490,14 @@ export async function registerAgentTypes($) {
   current.refresh = runRefresh;
   current.refreshPending = 1;
   const discovery = read(true)
-    .catch(() => { /* Fast known-models pass is optional; refresh immediately runs the full pass. */ })
-    .then(() => read(false))
-    .catch(() => { /* Keep the last catalogue when the gateway is unavailable. */ })
+    .then(() => read(false), error => {
+      if (isNodeHelpError(error)) { showNodeHelpOnce($, error); return; }
+      return read(false);
+    })
+    .catch(error => {
+      showNodeHelpOnce($, error);
+      /* Keep the last catalogue when the gateway is unavailable. */
+    })
     .finally(() => {
       current.refreshPending--;
       current.refreshing = current.refreshPending > 0;
