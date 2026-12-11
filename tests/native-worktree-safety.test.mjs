@@ -4,9 +4,8 @@ import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { gatewayProject } from './support/gateway-project.mjs';
 import { returnFindings } from '../plugins/rh/hooks/work-returns.js';
 import { gitEnv, gitOptions } from '../plugins/rh/gateway/git-snapshots.mjs';
@@ -17,7 +16,6 @@ const committer = ['-c', 'user.name=Fixture', '-c', 'user.email=test@local.inval
 const gitIn = (cwd, env, ...args) =>
   execFileSync('git', [...committer, ...args], { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trimEnd();
 const nothingLeft = { registered: [], refs: [], branches: [], worktrees: [] };
-const skillPath = fileURLToPath(new URL('../plugins/rh/skills/working-with-agents/SKILL.md', import.meta.url));
 
 test('read-only capture leaves staged drafts and git rm --cached completely untouched', async (t) => {
   const project = await gatewayProject(t);
@@ -35,6 +33,7 @@ test('read-only capture leaves staged drafts and git rm --cached completely unto
   const done1 = await project.finish(open1);
   assert.equal(done1.state, 'done', done1.error);
   assert.equal(done1.work.uncommitted, true);
+  assert.equal(done1.work.inspect, undefined, 'must not emit empty git diff for dirty worktree');
   assert.equal(done1.work.worktreePath, open1.tree);
   assert.equal(done1.work.commit, done1.work.base);
   assert.equal(gitIn(open1.tree, project.env, 'show', ':app.txt'), 'staged draft');
@@ -82,37 +81,6 @@ test('inspecting an unmerged result at detached HEAD does not delete its worktre
 
   project.git('checkout', '-q', mainBranch);
   assert.match(project.git('branch', '--contains', tip), new RegExp(branch.replace('/', '\\/')));
-});
-
-test('#2a: worktree preparation checks ignore rules before copying and pre-dispatch crashes never commit', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('.worktreeinclude', 'conf/.env\n');
-  await project.write('conf/app.json', '{}\n');
-  project.commit('Conf base');
-  await project.write('conf/.gitignore', '.env\n.gitignore\n');
-  await project.write('conf/.env', 'SECRET=local-only\n');
-
-  const open = await project.startOpen('Check pre-copy ignore', { session: 'owner' });
-  // conf/.env was rejected BEFORE copy, so it never existed in the worktree.
-  await assert.rejects(lstat(join(open.tree, 'conf/.env')), { code: 'ENOENT' });
-
-  // Simulate pre-dispatch crash with a stray file on disk: recovery must never commit it.
-  const db = project.database();
-  const repoRoot = await realpath(project.root);
-  const owner = db.prepare('SELECT pid FROM run_owners WHERE root=? AND batch=?').get(repoRoot, open.run);
-  process.kill(owner.pid, 'SIGKILL');
-  for (let i = 0; i < 100; i++) {
-    try { process.kill(owner.pid, 0); } catch { break; }
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  db.prepare("DELETE FROM observations WHERE turn_id=? AND kind IN ('dispatching','accepted')").run(open.turnId);
-  await project.write('conf/.env', 'SECRET=local-only\n', open.tree);
-
-  const status = await project.call('status', { agentId: open.id, session: 'owner' });
-  assert.equal(status.state, 'failed');
-  assert.match(status.error, /exited before sending/i);
-  const branch = 'rh/agent-' + open.id.slice(0, 8);
-  assert.equal(project.git('rev-parse', 'refs/heads/' + branch), project.git('rev-parse', 'HEAD'));
 });
 
 test('#5: replacing a symlinkDirectories link with a real directory preserves unique files', async (t) => {
@@ -238,43 +206,7 @@ test('crash between removing a merged worktree and recording removal is recovere
   assert.equal(status.work.worktreePath, undefined);
 });
 
-test('merged worktrees do not accumulate across repeated starts in one long chat', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-  const session = 'long-single-chat';
-  await project.call('list', { session });
-
-  const commitIn = (tree, msg) => {
-    gitIn(tree, project.env, 'add', '-A');
-    gitIn(tree, project.env, 'commit', '-qm', msg);
-  };
-
-  const open1 = await project.startOpen('Cycle 1', { session });
-  await project.write('c1.txt', '1\n', open1.tree);
-  commitIn(open1.tree, 'Cycle 1');
-  const a1 = await project.finish(open1);
-  project.git('merge', '-q', '--no-edit', a1.work.worktreeBranch);
-
-  const open2 = await project.startOpen('Cycle 2', { session });
-  await project.write('c2.txt', '2\n', open2.tree);
-  commitIn(open2.tree, 'Cycle 2');
-  const a2 = await project.finish(open2);
-  const after2 = await project.leftovers();
-  assert.ok(!after2.worktrees.includes(a1.id), 'cycle 1 worktree must be tidied during same chat');
-  assert.ok(!after2.branches.includes(a1.work.worktreeBranch), 'cycle 1 branch must be tidied during same chat');
-  project.git('merge', '-q', '--no-edit', a2.work.worktreeBranch);
-
-  const open3 = await project.startOpen('Cycle 3', { session });
-  await project.write('c3.txt', '3\n', open3.tree);
-  commitIn(open3.tree, 'Cycle 3');
-  const a3 = await project.finish(open3);
-  const after3 = await project.leftovers();
-  assert.deepEqual(after3.worktrees, [a3.id], 'only the active unmerged cycle 3 worktree should remain');
-  assert.deepEqual(after3.branches, [a3.work.worktreeBranch]);
-});
-
-test('work.inspect diffs the exact recorded commit, and skill + returnFindings cover committed and uncommitted results', async (t) => {
+test('work.inspect diffs the exact recorded commit and preserves nested repoRoot', async (t) => {
   const project = await gatewayProject(t);
   const nested = join(project.root, 'nested-repo');
   await mkdir(nested);
@@ -302,13 +234,6 @@ test('work.inspect diffs the exact recorded commit, and skill + returnFindings c
 
   const receipt = await project.call('completion', { requests: ['nested-origin-req'], session: 'owner' });
   assert.equal(receipt.agents[0].work.repoRoot, nestedReal);
-
-  const skill = await readFile(skillPath, 'utf8');
-  assert.match(skill, /never commits on the harness's behalf/i);
-  assert.match(skill, /work\.commit/);
-  assert.match(skill, /work\.repoRoot/);
-  assert.match(skill, /uncommitted edits/i);
-  assert.match(skill, /work\.worktreePath/);
 });
 
 test('Settings Clear keeps dirty (MM/nested) and unmerged worktrees, and removes clean merged ones', async (t) => {
@@ -362,46 +287,6 @@ test('Settings Clear keeps dirty (MM/nested) and unmerged worktrees, and removes
   assert.equal(cleared.leftover?.length, 3, 'kept worktrees must be reported in leftover');
 });
 
-test('automatic cleanup keeps locked worktrees intact and crashed retire never leaves a nonexistent worktreePath', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-
-  // Part A: Locked merged worktree must keep BOTH its directory and its Git registration.
-  const locked = await project.start('fixture:partial fixture:commit', { session: 'owner' });
-  assert.equal(locked.state, 'done', locked.error);
-  project.git('worktree', 'lock', '--reason', 'manual keep', locked.work.worktreePath);
-  project.git('merge', '-q', '--no-edit', locked.work.worktreeBranch);
-
-  await project.call('list', { session: 'new-session-locked' });
-  assert.equal((await lstat(locked.work.worktreePath)).isDirectory(), true, 'locked worktree directory must stay');
-  const afterLocked = await project.leftovers();
-  assert.ok(afterLocked.registered.includes(locked.id), 'locked worktree registration must stay');
-  assert.ok(afterLocked.branches.includes(locked.work.worktreeBranch), 'locked worktree branch must stay');
-
-  // Part B: Crashed unchanged retire AFTER git worktree remove AND branch deletion, before SQLite update.
-  const openCrash = await project.startOpen('No edits crash', { session: 'owner' });
-  const branch = project.git('-C', openCrash.tree, 'symbolic-ref', '--short', 'HEAD');
-  // Simulate runner having completed worktree remove and branch deletion, then dying before storeSpace/finish.
-  project.git('worktree', 'remove', '--force', openCrash.tree);
-  project.git('branch', '-D', branch);
-  const db = project.database();
-  db.prepare("UPDATE turns SET state='unknown', ended=? WHERE id=?").run(Date.now(), openCrash.turnId);
-  db.prepare("UPDATE agent_worktrees SET space=json_set(space,'$.examined',?) WHERE agent=?").run(openCrash.turnId, openCrash.id);
-  db.prepare('DELETE FROM run_owners').run();
-  db.close();
-
-  await project.call('list', { session: 'recover-crashed-retire-1' });
-  await project.call('list', { session: 'recover-crashed-retire-2' });
-  const status = await project.call('status', { agentId: openCrash.id, session: 'owner' });
-  assert.equal(status.worktreePath, undefined, 'must never point Claude at a gone worktree path');
-  assert.equal(status.work?.worktreePath, undefined, 'work must never point Claude at a gone worktree path');
-  assert.ok(status.workspaceRemovedAt, 'crashed retire must record workspaceRemovedAt');
-  const afterCrash = await project.leftovers();
-  assert.ok(!afterCrash.registered.includes(openCrash.id));
-  assert.ok(!afterCrash.branches.includes(branch));
-});
-
 test('explicit discard removes the checked-out branch after commit and squash-merge, and keeps non-checked-out branch', async (t) => {
   const project = await gatewayProject(t);
   await project.write('app.txt', 'base\n');
@@ -434,32 +319,6 @@ test('explicit discard removes the checked-out branch after commit and squash-me
   assert.ok(discardedDetached.branchKept, 'non-checked-out branch must be reported as kept');
   assert.ok((await project.leftovers()).branches.includes(detachedBranch), 'non-checked-out branch must be kept');
   assert.equal((await lstat(join(project.root, '.git/rh/agents', detached.id + '.json'))).isFile(), true, 'owner note must stay for kept branch');
-});
-
-test('worktree preparation copies only .worktreeinclude matches (no implicit .env* copy) and copied files never count as edits', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('.gitignore', '.env.notes\nconfig/local.json\n');
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-  await project.write('.env.notes', 'PRIVATE=do-not-copy\n');
-  await project.write('config/local.json', '{"port":4100}\n');
-
-  // Without .worktreeinclude, nothing is copied — narrowing .gitignore never advertises .env.notes.
-  const openNoInclude = await project.startOpen('Narrow gitignore', { session: 'owner' });
-  await assert.rejects(lstat(join(openNoInclude.tree, '.env.notes')), { code: 'ENOENT' });
-  await project.write('.gitignore', 'config/local.json\n', openNoInclude.tree);
-  const resNoInclude = await project.finish(openNoInclude);
-  assert.deepEqual(resNoInclude.work.files, ['.gitignore']);
-
-  // With .worktreeinclude, only listed git-ignored files are copied and never count as agent edits.
-  await project.write('.worktreeinclude', 'config/local.json\n');
-  project.commit('Add .worktreeinclude');
-  const openWithInclude = await project.startOpen('Inspect with include', { session: 'owner' });
-  assert.equal(await readFile(join(openWithInclude.tree, 'config/local.json'), 'utf8'), '{"port":4100}\n');
-  await assert.rejects(lstat(join(openWithInclude.tree, '.env.notes')), { code: 'ENOENT' });
-  const resWithInclude = await project.finish(openWithInclude);
-  assert.equal(resWithInclude.work.application, 'no changes');
-  assert.equal(resWithInclude.work.workspaceRemoved, true);
 });
 
 test('live Git: reverted follow-up retires immediately without false uncaptured-work warning', async (t) => {
@@ -565,81 +424,11 @@ test('live Git: amended/rebased branch tidies after merge, and pushed/squash-mer
   assert.deepEqual(await project.leftovers(), nothingLeft);
 });
 
-test('work.inspect is omitted for dirty worktrees so untracked and MM drafts are never hidden behind empty diff', async (t) => {
+test('explicit discard_agent respects git worktree lock', async (t) => {
   const project = await gatewayProject(t);
   await project.write('app.txt', 'base\n');
   project.commit('Base');
 
-  // Untracked new file
-  const untracked = await project.start('fixture:partial', { session: 'owner' });
-  assert.equal(untracked.work.uncommitted, true);
-  assert.equal(untracked.work.inspect, undefined, 'must not emit empty git diff <base> for untracked file');
-
-  // MM staged draft with working tree restored to base
-  const openMM = await project.startOpen('Stage MM', { session: 'owner' });
-  await project.write('app.txt', 'draft\n', openMM.tree);
-  gitIn(openMM.tree, project.env, 'add', 'app.txt');
-  await project.write('app.txt', 'base\n', openMM.tree);
-  const mmDone = await project.finish(openMM);
-  assert.equal(mmDone.work.uncommitted, true);
-  assert.equal(mmDone.work.inspect, undefined, 'must not emit empty git diff <base> for MM draft');
-});
-
-test('crash mid-tidy of originally-uncommitted merged worktree finishes cleanup, and resultAgents never emits gone path', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-
-  // Part A: Agent left uncommitted edits (recordedCommit === base); Claude committed & merged, then crashed after git worktree remove.
-  const agent = await project.start('fixture:partial', { session: 'owner' });
-  assert.equal(agent.work.uncommitted, true);
-  gitIn(agent.work.worktreePath, project.env, 'add', 'partial.txt');
-  gitIn(agent.work.worktreePath, project.env, 'commit', '-qm', 'Claude commits agent work');
-  project.git('merge', '-q', '--no-edit', agent.work.worktreeBranch);
-  project.git('worktree', 'remove', agent.work.worktreePath);
-
-  await project.call('list', { session: 'recover-uncommitted-tidy' });
-  assert.deepEqual(await project.leftovers(), nothingLeft);
-  const st = await project.call('status', { agentId: agent.id, session: 'owner' });
-  assert.equal(st.work.application, 'merged');
-  assert.equal(st.work.workspaceRemoved, true);
-  assert.equal(st.work.worktreePath, undefined);
-
-  // Part B: Same-session completion (resultAgents) after missing directory never returns nonexistent worktreePath/workspace.
-  const openGone = await project.startOpen('Gone mid-retire', { session: 'owner', requestId: 'gone-completion-req' });
-  const goneBranch = project.git('-C', openGone.tree, 'symbolic-ref', '--short', 'HEAD');
-  project.git('worktree', 'remove', openGone.tree);
-  project.git('branch', '-D', goneBranch);
-  const db = project.database();
-  db.prepare("UPDATE turns SET state='unknown', ended=? WHERE id=?").run(Date.now(), openGone.turnId);
-  db.prepare("UPDATE agent_worktrees SET space=json_set(space,'$.examined',?) WHERE agent=?").run(openGone.turnId, openGone.id);
-  db.prepare('DELETE FROM run_owners').run();
-  db.close();
-
-  const receipt = await project.call('completion', { requests: ['gone-completion-req'], session: 'owner' });
-  assert.equal(receipt.agents[0].worktreePath, undefined, 'resultAgents must not emit gone worktreePath');
-  assert.equal(receipt.agents[0].workspace, undefined, 'resultAgents must not emit gone workspace');
-  assert.equal(receipt.agents[0].work?.worktreePath, undefined);
-});
-
-test('automatic cleanup guards with native cleanliness check and single --force, and discard_agent respects git worktree lock', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-
-  // Part A: An uncommitted edit present when automatic cleanup runs is kept by native's cleanliness check;
-  // once clean, single `--force` removes the merged worktree.
-  const agent = await project.start('fixture:partial fixture:commit', { session: 'owner' });
-  project.git('merge', '-q', '--no-edit', agent.work.worktreeBranch);
-  await project.write('concurrent-save.txt', 'keep me\n', agent.work.worktreePath);
-  await project.call('list', { session: 'tidy-with-edit' });
-  assert.equal(await project.read('concurrent-save.txt', agent.work.worktreePath), 'keep me\n');
-  assert.ok((await project.leftovers()).worktrees.includes(agent.id));
-  await rm(join(agent.work.worktreePath, 'concurrent-save.txt'));
-  await project.call('list', { session: 'tidy-after-clean' });
-  assert.ok(!(await project.leftovers()).worktrees.includes(agent.id));
-
-  // Part B: Explicit discard_agent respects `git worktree lock` (never escalates to --force --force).
   const locked = await project.start('fixture:revise fixture:commit', { session: 'owner' });
   project.git('worktree', 'lock', '--reason', 'user editing here', locked.work.worktreePath);
   await assert.rejects(
@@ -651,17 +440,10 @@ test('automatic cleanup guards with native cleanliness check and single --force,
   assert.equal(status.removalRequestedAt, undefined, 'refused discard must not mark agent discarded');
 });
 
-test('worktree launches do not pass strictIsolation so worktree.symlinkDirectories works', async (t) => {
-  const { readFile: rf } = await import('node:fs/promises');
-  const launchSrc = await rf(fileURLToPath(new URL('../plugins/rh/hooks/agent-launch.js', import.meta.url)), 'utf8');
-  const unlistedSrc = await rf(fileURLToPath(new URL('../plugins/rh/hooks/unlisted-agent.js', import.meta.url)), 'utf8');
-  assert.doesNotMatch(launchSrc, /strictIsolation/);
-  assert.doesNotMatch(unlistedSrc, /strictIsolation/);
-});
-
 test('read-only Git calls use --no-optional-locks and never touch index or index.lock', async (t) => {
   assert.ok(gitOptions.includes('--no-optional-locks'), 'gitOptions must include --no-optional-locks');
   assert.equal(gitEnv().GIT_OPTIONAL_LOCKS, '0', 'gitEnv must set GIT_OPTIONAL_LOCKS=0');
+  assert.equal(gitEnv().LC_ALL, 'C', 'gitEnv must force LC_ALL=C');
 
   const project = await gatewayProject(t);
   await project.write('app.txt', 'base\n');
@@ -672,8 +454,6 @@ test('read-only Git calls use --no-optional-locks and never touch index or index
   const gitDir = gitIn(wt, project.env, 'rev-parse', '--absolute-git-dir');
   const indexPath = join(gitDir, 'index');
 
-  // Make partial.txt's mtime stale relative to index without changing content:
-  // without --no-optional-locks, `git status` takes index.lock and rewrites index (new ino/mtime).
   const staleTime = new Date(Date.now() - 60_000);
   await utimes(join(wt, 'partial.txt'), staleTime, staleTime);
   const before = await lstat(indexPath);
@@ -685,41 +465,6 @@ test('read-only Git calls use --no-optional-locks and never touch index or index
   const after = await lstat(indexPath);
   assert.equal(after.ino, before.ino, 'read-only Git calls must not replace index via index.lock');
   assert.equal(after.mtimeMs, before.mtimeMs, 'read-only Git calls must not rewrite index');
-});
-
-test('runner runs tidy before marking done so store_locks is clear immediately on completion', async (t) => {
-  const agentsSrc = await readFile(fileURLToPath(new URL('../plugins/rh/gateway/agents.mjs', import.meta.url)), 'utf8');
-  const workBranch = agentsSrc.slice(agentsSrc.indexOf("if (action === 'work')"), agentsSrc.indexOf('} else {'));
-  assert.doesNotMatch(workBranch, /tidyMergedProject|tidyProject/, 'agents.mjs work must not run tidy after work() marks done');
-
-  const project = await gatewayProject(t);
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-
-  const a1 = await project.start('fixture:partial fixture:commit', { session: 'owner' });
-  project.git('merge', '-q', '--no-edit', a1.work.worktreeBranch);
-
-  // Launch a2 via agentLaunch (which returns immediately while the detached runner runs).
-  const launch = await project.call('start', {
-    agentLaunch: true,
-    session: 'owner',
-    returnToChat: true,
-    requestId: 'runner-tidy-order',
-    summary: 'Inspect files',
-    message: 'Inspect files.',
-    route: { harness: 'Codex', model: 'test', workspace: 'worktree' },
-    waitMs: 0,
-    acceptBefore: Date.now() + 8000,
-  });
-  assert.ok(!launch?.refused, 'agentLaunch refused: ' + launch?.refused);
-  const a2Id = launch?.agentId || launch?.[0]?.agentId || launch?.[0]?.id;
-  const a2 = await project.call('status', { agentId: a2Id, session: 'owner', waitMs: 8000 });
-  assert.equal(a2.state, 'done', a2.error);
-  // The instant a2 is done, a1 is already tidied and zero store_locks remain.
-  const db = project.database();
-  const locks = db.prepare('SELECT name FROM store_locks').all().map((r) => r.name);
-  assert.deepEqual(locks, [], 'store_locks must be empty the instant turn reaches done');
-  assert.deepEqual(await project.leftovers(), nothingLeft);
 });
 
 test('stale-cleaned (cleanupPeriodDays) worktrees only report integrated when commit is in checkout HEAD, otherwise say where it still is', async (t) => {

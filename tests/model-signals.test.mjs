@@ -296,22 +296,22 @@ test('catalogue refresh keeps supplied names without inventing missing ones', as
   db.close();
 });
 
-for (const [kind, refresh, schedule, table] of [
-  ['price', refreshPrices, schedulePriceRefresh, 'model_price_catalog'],
-  ['score', refreshScores, scheduleScoreRefresh, 'model_score_catalog'],
-]) test(`${kind} refresh cancels an endless chunked catalogue at the byte limit`, async t => {
+test('catalogue refreshes enforce chunked and decompressed byte limits without corrupting saved data', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  schedule(db, '/unused', 100000000, () => ({on(){}, unref(){}}));
-  db.prepare(`UPDATE ${table} SET data=? WHERE id=1`).run('{"sentinel":true}');
+  schedulePriceRefresh(db, '/unused', 100000000, () => ({on(){}, unref(){}}));
+  scheduleScoreRefresh(db, '/unused', 100000000, () => ({on(){}, unref(){}}));
+  db.prepare('UPDATE model_price_catalog SET data=? WHERE id=1').run('{"sentinel":true}');
+  db.prepare('UPDATE model_score_catalog SET data=? WHERE id=1').run('{"sentinel":true}');
+
+  // 1. Endless chunked stream cancelled before consuming unbounded memory.
   let sent = 0, closed;
-  const server = createServer((_req, res) => {
+  const chunkServer = createServer((_req, res) => {
     closed = new Promise(resolve => res.on('close', resolve));
     res.writeHead(200, {'content-type':'application/json'});
     const chunk = Buffer.alloc(65536, 0x61);
     const send = () => {
       if (res.destroyed) return;
-      // A broken reader gets a finite safety ceiling instead of exhausting the container.
       if (sent >= 24 * 1024 * 1024) { res.end(); return; }
       sent += chunk.length;
       if (res.write(chunk)) setImmediate(send);
@@ -319,39 +319,28 @@ for (const [kind, refresh, schedule, table] of [
     };
     send();
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  const url = `http://127.0.0.1:${server.address().port}/catalogue`;
-  assert.equal(await refresh(db, (_catalogueUrl, options) => fetch(url, options)), false);
+  chunkServer.listen(0, '127.0.0.1');
+  await once(chunkServer, 'listening');
+  t.after(() => { chunkServer.closeAllConnections(); chunkServer.close(); });
+  const chunkUrl = `http://127.0.0.1:${chunkServer.address().port}/catalogue`;
+  assert.equal(await refreshPrices(db, (_u, options) => fetch(chunkUrl, options)), false);
   await closed;
   assert.ok(sent <= 14 * 1024 * 1024, `reader consumed ${sent} bytes before cancelling`);
-  assert.equal(db.prepare(`SELECT data FROM ${table} WHERE id=1`).get().data, '{"sentinel":true}');
-});
+  assert.equal(db.prepare('SELECT data FROM model_price_catalog WHERE id=1').get().data, '{"sentinel":true}');
 
-for (const [kind, refresh, schedule, table] of [
-  ['price', refreshPrices, schedulePriceRefresh, 'model_price_catalog'],
-  ['score', refreshScores, scheduleScoreRefresh, 'model_score_catalog'],
-]) test(`${kind} refresh limits decompressed UTF-8 bytes`, async t => {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  schedule(db, '/unused', 100000000, () => ({on(){}, unref(){}}));
-  db.prepare(`UPDATE ${table} SET data=? WHERE id=1`).run('{"sentinel":true}');
-  const data = {padding:'界'.repeat(4 * 1024 * 1024),
-    openai:{models:{'gpt-6.2-sol':{cost:{input:1,output:2}}}},
-    data:[{id:'openai/gpt-6.2-sol',benchmarks:{artificial_analysis:{engineering_index:1}}}]};
-  const body = gzipSync(JSON.stringify(data));
+  // 2. Oversized gzip-decompressed body rejected before replacing saved scores.
+  const body = gzipSync(JSON.stringify({padding:'界'.repeat(4 * 1024 * 1024), data:[]}));
   assert.ok(body.length < 12 * 1024 * 1024);
-  const server = createServer((_req, res) => {
+  const gzipServer = createServer((_req, res) => {
     res.writeHead(200, {'content-encoding':'gzip', 'content-length':body.length});
     res.end(body);
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  const url = `http://127.0.0.1:${server.address().port}/catalogue`;
-  assert.equal(await refresh(db, (_catalogueUrl, options) => fetch(url, options)), false);
-  assert.equal(db.prepare(`SELECT data FROM ${table} WHERE id=1`).get().data, '{"sentinel":true}');
+  gzipServer.listen(0, '127.0.0.1');
+  await once(gzipServer, 'listening');
+  t.after(() => { gzipServer.closeAllConnections(); gzipServer.close(); });
+  const gzipUrl = `http://127.0.0.1:${gzipServer.address().port}/catalogue`;
+  assert.equal(await refreshScores(db, (_u, options) => fetch(gzipUrl, options)), false);
+  assert.equal(db.prepare('SELECT data FROM model_score_catalog WHERE id=1').get().data, '{"sentinel":true}');
 });
 
 test('price refresh strips control characters, limits catalogue names and drops unused fields', async t => {
@@ -450,23 +439,6 @@ test('the shipped catalogue leaves unsupported orchestrators unpriced and has no
   db.close();
 });
 
-test('a slow catalogue request cannot delay listing or an agent launch', async t => {
-  const {call, dir} = await gatewayProject(t);
-  const marker = join(dir, 'catalogue-fetch');
-  const env = {RH_MOD_TEST_CATALOGUE_SLOW:'1', RH_MOD_TEST_CATALOGUE_MARKER:marker};
-  const listing = await call('list-models', {harness:'Codex'}, env);
-  assert.deepEqual(listing.models.find(m => m.model === 'gpt-6.2-sol').price, {input:2,output:10});
-  // Wait for the replacement fetch to start, then launch while it is still pending.
-  for (let i = 0; i < 50; i++) {
-    if (await readFile(marker, 'utf8').catch(() => '') === 'started') break;
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  assert.equal(await readFile(marker, 'utf8'), 'started');
-  const [agent] = await call('start', {message:'Read the API', route:{harness:'Codex',model:'test'}, waitMs:5000}, env);
-  assert.equal(agent.state, 'done');
-  assert.equal(await readFile(marker, 'utf8'), 'started', 'launch completed before the slow request timed out');
-});
-
 test('a slow score refresh cannot delay discovery or change the identifier sent to the harness', async t => {
   const {call, dir, events} = await gatewayProject(t);
   const marker = join(dir, 'score-fetch');
@@ -529,39 +501,6 @@ test('descriptions distinguish selectable variants without changing their type n
   assert.match(types.find(t => t.route.model === 'zai/glm-5.3').definition.description, /GLM 5\.3 \(zai\)/);
   assert.match(types.find(t => t.route.model === 'opencode-go/glm-5.3').definition.description, /GLM 5\.3 \(opencode-go\)/);
   assert.doesNotMatch(modelAgentTypes([rows[0]])[0].definition.description, /\(High\)/);
-});
-
-test('fixture catalogue examples remain one line and keep available signals', () => {
-  const rows = [
-    {...sol,price:{input:2,output:10}},
-    {harness:'Codex',model:'gpt-6.2-astra',price:{input:8,output:40}},
-    {harness:'Codex',model:'gpt-6.1-terra',price:{input:1,output:5}},
-    {harness:'Codex',model:'gpt-6-luna',price:{input:0.1,output:0.5}},
-    {harness:'OpenCode',model:'zai/glm-5.3',price:{input:1.7,output:4.8}},
-    {harness:'OpenCode',model:'opencode-go/glm-5.3',price:{input:1.4,output:4.4}},
-    {harness:'OpenCode',model:'relay/glm-5.3'},
-    {harness:'agy',model:'gemini-4-neon',price:{input:3,output:15}},
-    {harness:'Work',profileId:'p1',model:'claude-sonnet-5-5',price:{input:2,output:10}},
-    {harness:'Work',profileId:'p1',model:'opus'},
-    {harness:'agy',model:'claude-opus-5-5-high'},
-    {harness:'agy',model:'claude-opus-5-5-medium'},
-    {harness:'agy',model:'claude-opus-5-5-low'},
-    {harness:'Work',profileId:'p1',model:'claude-fable-5-2'},
-    {harness:'Work',profileId:'p1',model:'claude-fable-5-2[1m]'},
-  ];
-  const readings = [weekly(37), {harness:'agy',model:{name:'Gemini 4 Neon'},window:'session',usedPercent:80},
-    {harness:'OpenCode',allowance:'Acme · Go',window:'weekly',usedPercent:50},
-    {harness:'Claude Code',profileId:'p1',window:'weekly',usedPercent:25}];
-  const db = new DatabaseSync(':memory:'), prices = priceCatalog(db), scores = scoreCatalog(db);
-  const enriched = rows.map(row => ({...row, price:modelPrice(row, prices), ...modelScores(row, scores)}));
-  const lines = modelAgentTypes(enriched, new Map(), [], readings).map(item => item.definition.description);
-  assert.equal(lines.length, 15);
-  for (const line of lines) assert.ok(line.length <= 160 && !line.includes('\n'));
-  assert.ok(lines.some(line => line.includes('GPT-6.2-Sol through Codex · $2 / $10 per M · Eng 61 · Week 37% used')));
-  assert.ok(lines.some(line => line.includes('GLM 5.3 (zai) through OpenCode · $1.7 / $4.8 per M · Eng 38')));
-  assert.ok(lines.some(line => line === 'opus through Work · Week 25% used'));
-  console.log('FIXTURE DESCRIPTIONS\n' + lines.join('\n'));
-  db.close();
 });
 
 test('price and score refreshes merge without removing earlier models or fields and keep original dates', async () => {

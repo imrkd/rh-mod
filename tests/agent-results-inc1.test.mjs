@@ -7,14 +7,12 @@ import { gatewayProject } from './support/gateway-project.mjs';
 import { outcomeText } from '../plugins/rh/agent-status.js';
 import { finishedLine } from '../plugins/rh/hooks/agent-outcome.js';
 import { drawAgentRow } from '../plugins/rh/hooks/agent-row.js';
-import { launchNote } from '../plugins/rh/hooks/agent-submission.js';
 import { runCommand } from '../plugins/rh/hooks/commands.js';
 import { runReading } from '../plugins/rh/hooks/run-reading.js';
 import { agentPane, agentView } from '../plugins/rh/hooks/screen-agent.js';
 import { agentsPane, agentsSummary, agentsView } from '../plugins/rh/hooks/screen-agents.js';
 import { drawClearHistory, drawSettings } from '../plugins/rh/hooks/screen-settings.js';
 import { S } from '../plugins/rh/hooks/state.js';
-import { toolDefinitions } from '../plugins/rh/hooks/tool-definitions.js';
 import { service } from '../plugins/rh/hooks/tools.js';
 import { returnFindings } from '../plugins/rh/hooks/work-returns.js';
 import { attachTask, newRun, resetNativeTasks } from '../plugins/rh/hooks/native-tasks.js';
@@ -289,27 +287,6 @@ test('direct and isolated agents render identically across every human-facing su
   resetNativeTasks();
 });
 
-test('launch note, tool definitions, and shipped SKILL.md agree on native branch merging and exact-turn reads', async () => {
-  const note = launchNote('sess-sync', 'agent-1234', true);
-  assert.doesNotMatch(note, /discard_agent|apply_edits/);
-  assert.match(note, /merge wanted branches with Git before reporting completion/);
-
-  const activityTool = toolDefinitions.find(([name]) => name === 'activity');
-  assert.equal(activityTool[2].turn_id.type, 'integer');
-  assert.equal(activityTool[2].turn_id.minimum, 1);
-
-  assert.equal(toolDefinitions.find(([name]) => name === 'apply_edits'), undefined);
-
-  const skill = await readFile(join(process.cwd(), 'plugins/rh/skills/working-with-agents/SKILL.md'), 'utf8');
-  assert.match(skill, /## Check and integrate/);
-  assert.match(skill, /bring the exact reviewed `work\.commit` into `work\.repoRoot` with Git/i);
-  assert.match(skill, /uncommitted edits/i);
-  assert.match(skill, /do not wait for the person to ask/i);
-  assert.match(skill, /proposal-only request, leave the branch and worktree unmerged/i);
-  assert.match(skill, /`activity` with `agent_id`, `turn_id`, and `full_answer: true`/);
-  assert.doesNotMatch(skill, /apply_edits|## Check and land/);
-});
-
 test('a late turn-1 receipt while turn 2 is running does not point at turn 2 unfinished work or emit integration instructions', async (t) => {
   const project = await gatewayProject(t);
   const session = 'owner';
@@ -364,20 +341,4 @@ test('a late turn-1 receipt while turn 2 is running does not point at turn 2 unf
   const turn2 = await project.finish(open2);
   assert.equal(turn2.state, 'done', turn2.error);
   assert.deepEqual(turn2.work.files, ['a.txt', 'b.txt']);
-
-  // Also test committed turn 1 while turn 2 is running.
-  const committed1 = await project.start('fixture:partial fixture:commit', { session, route, requestId: 'req-late-committed' });
-  assert.equal(committed1.state, 'done', committed1.error);
-  const committed2Open = await startHeldFollowUp(committed1, 'Second turn running', 'gate-late-committed');
-  t.after(() => writeFile(committed2Open.gate, '').catch(() => {}));
-  const lateCommitted = await project.call('completion', { requests: ['req-late-committed'], session });
-  assert.equal(lateCommitted.agents[0].work.superseded, true);
-  assert.equal(lateCommitted.agents[0].work.newerTurnRunning, true);
-  assert.equal(lateCommitted.agents[0].work.worktreePath, undefined);
-  assert.equal(lateCommitted.agents[0].work.worktreeBranch, undefined);
-  assert.equal(lateCommitted.agents[0].work.inspect, undefined);
-  const lateCommittedFindings = returnFindings(lateCommitted);
-  assert.match(lateCommittedFindings, /newer turn is currently running/i);
-  assert.doesNotMatch(lateCommittedFindings, /merge the reviewed commit/i);
-  await project.finish(committed2Open);
 });

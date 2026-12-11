@@ -176,7 +176,7 @@ async function checkSession() {
     }
     if (!existsSync(port)) throw Error('Loopback model did not start: ' + serverError);
     const sessionEnv = {...env, ANTHROPIC_BASE_URL:'http://127.0.0.1:' + readFileSync(port, 'utf8').trim(),
-      RH_MOD_TEST_ANSWER_DELAY_MS:'3600'};
+      RH_MOD_TEST_ANSWER_DELAY_MS:'300'};
     terminal = openSession(['--permission-mode', 'acceptEdits', '--allowedTools',
       ['Agent', ...toolNames.map(name => 'mcp__rh__' + name)].join(','), '--debug-file', debug],
     {cwd:project, env:sessionEnv});

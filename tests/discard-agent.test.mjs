@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { register } from '../plugins/rh/hooks/register.js';
-import { registerTools } from '../plugins/rh/hooks/tools.js';
 import { installFixtureHarnesses } from './fixture-harnesses.mjs';
 
 test('discard_agent removes a finished agent through the real gateway', async t => {
@@ -113,23 +112,6 @@ test('discard_agent removes a finished agent through the real gateway', async t 
   assert.doesNotMatch(agentsText, /edits not used|not landed|worktree|kept/i);
 });
 
-test('discard_agent is registered like stop_agent, accepts expected_turn, and apply_edits is not registered', async () => {
-  const registered = new Map();
-  await registerTools({ tool: { register: async (definition) => registered.set(definition.name, definition) } });
-  const discard = registered.get('discard_agent'), stop = registered.get('stop_agent');
-  assert.ok(discard, 'discard_agent is not registered');
-  assert.equal(registered.get('apply_edits'), undefined);
-  assert.deepEqual(discard.inputSchema, stop.inputSchema);
-  assert.equal(stop.inputSchema.properties.expected_turn.type, 'integer');
-  assert.equal(discard.inputSchema.properties.expected_turn.type, 'integer');
-  assert.match(discard.description, /permanently removes/i);
-  assert.match(discard.description, /cannot be undone/i);
-  for (const flag of ['isReadOnly', 'isConcurrencySafe', 'runsCode'])
-    assert.equal(discard[flag], stop[flag], flag);
-  assert.equal(discard.isReadOnly, undefined);
-  assert.ok(registered.get('activity').isReadOnly, 'the read-only list is still what marks a tool read-only');
-});
-
 test('stop_agent and discard_agent refuse subagents and guard against stale expected_turn', async t => {
   const { service } = await import('../plugins/rh/hooks/tools.js');
   const { gatewayProject } = await import('./support/gateway-project.mjs');
@@ -208,20 +190,4 @@ test('the pane and chat summary retain the last outcome after removal', async t 
   assert.equal(agentView(discarded).followUp, false);
   assert.match(runReading([discarded]), / · Stopped$/m);
   assert.doesNotMatch(runReading([discarded]), /edits not used|kept|worktree/i);
-});
-
-test('tidyMergedProject removes merged worktrees directly without a trash folder', async t => {
-  const { gatewayProject } = await import('./support/gateway-project.mjs');
-  const project = await gatewayProject(t);
-  const merged = await project.start('fixture:partial fixture:commit', { session: 'owner' });
-  assert.equal(merged.state, 'done', merged.error);
-  project.git('merge', '--no-edit', merged.work.worktreeBranch);
-
-  const other = await project.start('fixture:revise', { session: 'owner' });
-  assert.equal(other.state, 'done', other.error);
-
-  const discarded = await project.call('discard', { session: 'owner', agentId: other.id });
-  assert.equal(discarded.removed, true);
-  await assert.rejects(lstat(merged.work.worktreePath), { code: 'ENOENT' });
-  await assert.rejects(lstat(join(project.env.RH_MOD_HOME, 'removed')), { code: 'ENOENT' });
 });

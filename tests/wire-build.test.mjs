@@ -56,6 +56,10 @@ test('a clean wire build type-checks, uses only repository inputs and reproduces
   for (const file of await filesIn(join(checkout, 'scripts/wire/src')))
     assert.ok(inputs.has(await realpath(file)), 'Unused wire source: ' + relative(checkout, file));
   assert.deepEqual(await readFile(join(checkout, artifact)), await readFile(join(root, artifact)));
+  assert.throws(() => runBuild(checkout, '/tmp/gateway'), (error) => {
+    assert.match(error.stderr, /Unexpected argument/);
+    return true;
+  });
 });
 
 test('the wire build refuses inputs that resolve outside the checkout', async (t) => {
@@ -71,12 +75,4 @@ test('the wire build refuses inputs that resolve outside the checkout', async (t
     return true;
   });
   assert.deepEqual(await readFile(join(checkout, artifact)), before);
-});
-
-test('the wire build rejects a gateway-directory argument', async (t) => {
-  const { checkout } = await checkoutFor(t);
-  assert.throws(() => runBuild(checkout, '/tmp/gateway'), (error) => {
-    assert.match(error.stderr, /Unexpected argument/);
-    return true;
-  });
 });

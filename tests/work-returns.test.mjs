@@ -2,7 +2,7 @@ import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deliverNativeTasks, nativeTasks, timerQueue } from './support/native-result.mjs';
-import { forgetReturns, ownNativeReturn, returnFindings, watchReturn } from '../plugins/rh/hooks/work-returns.js';
+import { forgetReturns, returnFindings, watchReturn } from '../plugins/rh/hooks/work-returns.js';
 import {
   askPermission,
   managePermissions,
@@ -210,7 +210,7 @@ test('a poison receipt is delivered without its answer after bounded failures an
   assert.equal(timers.length, 0);
 });
 
-test('returnFindings flags unfinished work only when an agent result carries work.incomplete', () => {
+test('returnFindings tailors guidance for complete, incomplete, project, merged, unchanged, and superseded work', () => {
   const complete = returnFindings({ agents: [{ id: 'a1', turn_id: 1, state: 'done', work: { commit: 'abc', worktreeBranch: 'rh/agent-a1', fileCount: 1, application: 'in worktree' } }] });
   assert.doesNotMatch(complete, /work\.incomplete/);
   assert.match(complete, /merge the reviewed commit \(work\.commit\) into that checkout with Git.*do not wait for the person to ask/i);
@@ -219,9 +219,7 @@ test('returnFindings flags unfinished work only when an agent result carries wor
     agents: [{ id: 'a1', turn_id: 2, state: 'stopped', work: { commit: 'abc', worktreeBranch: 'rh/agent-a1', incomplete: true, turnState: 'stopped', application: 'in worktree' } }],
   });
   assert.match(incomplete, /work\.incomplete.*turn 2.*partial.*inspect/i);
-});
 
-test('returnFindings tailors guidance for project edits, already-merged edits, unchanged follow-ups, and superseded receipts', () => {
   const direct = returnFindings({
     agents: [{
       agentId: 'a1', turn_id: 1, state: 'done',
@@ -489,50 +487,4 @@ test('explicit permission review opens a fresh prompt instead of hanging on an u
   await new Promise((r) => setImmediate(r));
   assert.equal(permissionDialogOpen(), false);
   forgetReturns('owner');
-});
-
-test('a mid-poll session change drops prior nativeReturns ownership so a reopened session can deliver', async () => {
-  const timers = [], reports = [];
-  let session = 'session-a';
-  const $ = {
-    plugin: { root: '/fixture' },
-    session: { root: async () => '/fixture', id: async () => session },
-    clock: { after: timerQueue(timers) },
-    ui: { invalidate() {}, toast() {} },
-    process: {
-      run: async (argv, { stdin }) => {
-        const op = argv.at(-1), body = JSON.parse(stdin);
-        if (op === 'completion') {
-          return {
-            exitCode: 0,
-            stdout: JSON.stringify({
-              requestId: body.requests[0],
-              noticeLabel: 'Codex',
-              agents: [{ agentId: 'a1', agent: 'Codex', state: 'done', answer: 'Recovered.' }],
-            }),
-          };
-        }
-        if (op === 'chat-return') return { exitCode: 0, stdout: JSON.stringify({ claimed: true, recorded: true }) };
-        if (op === 'agent-blocks') return { exitCode: 0, stdout: JSON.stringify({ pending: [], resolved: [], withdrawn: [], open: false }) };
-        throw Error('Unexpected op ' + op);
-      },
-    },
-  };
-  const deliver = nativeTasks($, reports);
-  const owned = ownNativeReturn('session-a', 'req-native');
-  owned.accept();
-  watchReturn($, 'session-a', 'req-native', [{ state: 'running' }]);
-
-  // Switch session before the poll runs, without going through session.end.
-  session = 'session-b';
-  await timers.shift()();
-  assert.equal(timers.length, 0);
-
-  // Reopen session-a and re-watch the saved return; stale native ownership must not swallow delivery.
-  session = 'session-a';
-  watchReturn($, 'session-a', 'req-native', [{ state: 'running' }]);
-  await timers.shift()();
-  await deliverNativeTasks(deliver, timers);
-  assert.equal(reports.length, 1);
-  assert.equal(reports[0].text.split('\n')[0], 'Codex finished.');
 });

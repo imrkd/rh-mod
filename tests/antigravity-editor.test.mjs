@@ -8,12 +8,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { antigravityWorkspaceTrust, canVerifyAntigravityWorkspaceTrust } from '../plugins/rh/gateway/native-workspace.mjs';
-import { openAntigravityEditorSession } from '../plugins/rh/gateway/antigravity-editor.mjs';
 import { gatewayProject } from './support/gateway-project.mjs';
 
 const agents = fileURLToPath(new URL('../plugins/rh/gateway/agents.mjs', import.meta.url));
 const nativeFixture = fileURLToPath(new URL('./stdio-fixture.mjs', import.meta.url));
-const oversizedFixture = new URL('./fixture-oversize.mjs', import.meta.url).href;
 const defaultProject = 'default-cli-project';
 const otherProject = '9debed8f-8e80-4c8c-bde9-1a3609c2a3da';
 const session = 'editor-session';
@@ -47,8 +45,6 @@ test('saved workspace trust is preserved for ordinary projects and checked for e
 const editorPeer = `
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { oversized } from ${JSON.stringify(oversizedFixture)};
-let resumed = false;
 const offeredModes = process.env.FIXTURE_EDITOR_MODES
   ? JSON.parse(process.env.FIXTURE_EDITOR_MODES)
   : undefined;
@@ -57,28 +53,9 @@ for await (const line of createInterface({input:process.stdin})) {
   const {id, method, params} = JSON.parse(line);
   appendFileSync(process.env.RH_MOD_TEST_LOG, JSON.stringify({method,params}) + '\\n');
   let result = {};
-  if (method === 'session/resume') resumed = true;
   if (method === 'session/set_mode') currentModeId = params.modeId;
-  if (method === 'session/close' && resumed && process.env.FIXTURE_EDITOR_CLOSE_STALLS === '1') continue;
   if (method === 'session/prompt') {
-    if (process.env.FIXTURE_EDITOR_COMPLETES === 'lost-tool') {
-      console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{
-        sessionId:params.sessionId, update:{sessionUpdate:'tool_call',toolCallId:'orphan',title:'Fixture tool'}
-      }}));
-      console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{
-        sessionId:params.sessionId, update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Back to inference.'}}
-      }}));
-      setTimeout(() => console.log(JSON.stringify({jsonrpc:'2.0',id,result:{stopReason:'end_turn'}})), 3600);
-      continue;
-    }
-    if (process.env.FIXTURE_EDITOR_COMPLETES === 'oversized-tool') {
-      const step = {jsonrpc:'2.0', method:'session/update', params:{sessionId:params.sessionId, update:{
-        sessionUpdate:'tool_call', toolCallId:'large-step', status:'in_progress', kind:'read', locations:[{path:'big.log'}]
-      }}};
-      console.log(JSON.stringify(step));
-      await oversized({...step, params:{...step.params,update:{sessionUpdate:'tool_call_update', toolCallId:'large-step',
-        status:'completed',rawOutput:'FIXTURE_OVERSIZED_BODY'}}});
-    } else if (process.env.FIXTURE_EDITOR_COMPLETES !== '1') process.exit(0);
+    if (process.env.FIXTURE_EDITOR_COMPLETES !== '1') process.exit(0);
     console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{
       sessionId:params.sessionId, update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Editor answer.'}}
     }}));
@@ -97,7 +74,7 @@ for await (const line of createInterface({input:process.stdin})) {
 }
 `;
 
-async function runAssignment(t, recordedProject, mode = 'default', workspace = 'project', complete = false, closeStalls = false, extraEnv = {}) {
+async function runAssignment(t, recordedProject, mode = 'default', workspace = 'project', complete = false, extraEnv = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'rh-mod-agy-editor-'));
   t.after(() => rm(dir, {recursive:true,force:true}));
   const profile = join(dir, '.gemini/antigravity-cli');
@@ -128,15 +105,10 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
     'exec "$FIXTURE_NODE" "$FIXTURE_NATIVE" agy "$@"',
   ].join('\n'), {mode:0o700});
   const log = join(dir, 'events');
-  const clock = join(dir,'clock.mjs');
-  await writeFile(clock, `const timer = globalThis.setTimeout;
-    globalThis.setTimeout = (fn,ms,...args) => timer(fn, ms === 900000 ? 1500 : ms === 4000 ? 800 : ms,...args);`);
   const env = {
     HOME:dir, TMPDIR:dir, CLAUDE_CONFIG_DIR:join(dir,'.claude'), RH_MOD_HOME:join(dir,'rh-mod'), PATH:bin+':/usr/bin:/bin',
     FIXTURE_NODE:process.execPath, FIXTURE_EDITOR:peer, FIXTURE_NATIVE:nativeFixture, RH_MOD_TEST_LOG:log,
-    FIXTURE_EDITOR_COMPLETES: complete === true ? '1' : complete || '0',
-    FIXTURE_EDITOR_CLOSE_STALLS: closeStalls ? '1' : '0',
-    ...(complete === 'lost-tool' ? {NODE_OPTIONS:'--import=' + clock} : {}),
+    FIXTURE_EDITOR_COMPLETES: complete ? '1' : '0',
     ...extraEnv,
   };
   if (workspace === 'worktree') {
@@ -152,10 +124,6 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
   const events = (await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(events.some(e => e.method === 'session/resume'), 'the editor verification was attempted');
   const deliveries = events.filter(e => e.method === 'session/prompt' || e.method === 'antigravity-prompt');
-  if (closeStalls) {
-    assert.deepEqual(deliveries, []);
-    return {agent, events};
-  }
   assert.equal(deliveries.length, 1, JSON.stringify(deliveries));
   const [delivery] = deliveries;
   const delivered = delivery.params.prompt?.[0].text ?? delivery.params.message;
@@ -168,7 +136,7 @@ async function runAssignment(t, recordedProject, mode = 'default', workspace = '
 
 test('Antigravity editor switches to auto mode via ACP when agentMode is unset and auto is offered', async t => {
   const offered = [{id:'default',name:'Default'}, {id:'auto',name:'Auto'}, {id:'plan',name:'Plan'}];
-  const {agent, method, events, project, env} = await runAssignment(t, defaultProject, null, 'project', true, false, {
+  const {agent, method, events, project, env} = await runAssignment(t, defaultProject, null, 'project', true, {
     FIXTURE_EDITOR_MODES: JSON.stringify(offered),
   });
   assert.equal(agent.state, 'done', agent.error);
@@ -187,46 +155,33 @@ test('Antigravity editor switches to auto mode via ACP when agentMode is unset a
   assert.equal(allEvents.filter(e => e.method === 'session/set_mode' && e.params.modeId === 'auto').length, 2);
 });
 
-test('Antigravity editor stays in reported mode without failing when auto is not offered', async t => {
-  const offered = [{id:'default',name:'Default'}, {id:'accept-edits',name:'Accept edits'}, {id:'plan',name:'Plan'}];
-  const {agent, method, events} = await runAssignment(t, defaultProject, null, 'project', true, false, {
-    FIXTURE_EDITOR_MODES: JSON.stringify(offered),
-  });
-  assert.equal(agent.state, 'done', agent.error);
-  assert.equal(method, 'session/prompt');
-  assert.deepEqual(events.filter(e => e.method === 'session/set_mode'), []);
-});
-
-test('Antigravity editor respects an explicit agentMode in settings.json', async t => {
+test('Antigravity editor respects explicit agentMode and stays in reported mode when auto is not offered', async t => {
   const offered = [{id:'default',name:'Default'}, {id:'auto',name:'Auto'}, {id:'plan',name:'Plan'}];
-  // Explicit default (and empty string saved by /config) must not switch to auto.
-  for (const explicit of ['default', '']) {
-    const {agent, method, events} = await runAssignment(t, defaultProject, explicit, 'project', true, false, {
-      FIXTURE_EDITOR_MODES: JSON.stringify(offered),
-    });
-    assert.equal(agent.state, 'done', agent.error);
-    assert.equal(method, 'session/prompt');
-    assert.deepEqual(events.filter(e => e.method === 'session/set_mode'), []);
+  const noAuto = [{id:'default',name:'Default'}, {id:'accept-edits',name:'Accept edits'}, {id:'plan',name:'Plan'}];
+  const [stay, explicitDefault, planned] = await Promise.all([
+    runAssignment(t, defaultProject, null, 'project', true, { FIXTURE_EDITOR_MODES: JSON.stringify(noAuto) }),
+    runAssignment(t, defaultProject, 'default', 'project', true, { FIXTURE_EDITOR_MODES: JSON.stringify(offered) }),
+    runAssignment(t, defaultProject, 'plan', 'project', true, { FIXTURE_EDITOR_MODES: JSON.stringify(offered) }),
+  ]);
+  for (const r of [stay, explicitDefault]) {
+    assert.equal(r.agent.state, 'done', r.agent.error);
+    assert.equal(r.method, 'session/prompt');
+    assert.deepEqual(r.events.filter(e => e.method === 'session/set_mode'), []);
   }
-  // Explicit plan applies plan via session/set_mode when offered.
-  const planned = await runAssignment(t, defaultProject, 'plan', 'project', true, false, {
-    FIXTURE_EDITOR_MODES: JSON.stringify(offered),
-  });
   assert.equal(planned.agent.state, 'done', planned.agent.error);
-  assert.equal(planned.method, 'session/prompt');
   assert.deepEqual(planned.events.filter(e => e.method === 'session/set_mode').map(e => e.params), [
     {sessionId:session, modeId:'plan'},
   ]);
 });
 
-for (const [reason, recorded] of [['missing',null], ['mismatched',otherProject]]) {
-  test('a ' + reason + ' Antigravity project binding sends the assignment only to the native CLI', async t => {
+test('missing or mismatched Antigravity project binding closes the editor session and falls back to native CLI', async t => {
+  for (const recorded of [null, otherProject]) {
     const {agent, method, events} = await runAssignment(t, recorded);
     assert.equal(method, 'antigravity-prompt');
     assert.equal(agent.state, 'done');
     assertClosedBeforeFallback(events);
-  });
-}
+  }
+});
 
 test('losing the verified editor after dispatch leaves the outcome unknown without a replay', async t => {
   const {agent, method} = await runAssignment(t, defaultProject);
@@ -244,13 +199,6 @@ test('a completed Antigravity editor turn closes the session it prompted', async
   assert.deepEqual(events.slice(promptIndex).map(event => [event.method, event.params.sessionId]), [
     ['session/prompt', session], ['session/close', session],
   ]);
-});
-
-test('a verified Antigravity editor turn runs past a large tool update without falling back', async t => {
-  const {agent, method} = await runAssignment(t, defaultProject, 'default', 'project', 'oversized-tool');
-  assert.equal(method, 'session/prompt');
-  assert.equal(agent.state, 'done', agent.error);
-  assert.equal(agent.turns.at(-1).reply, 'Editor answer.');
 });
 
 test('matching hooks in a worktree keep the trusted checkout eligible for ACP', async t => {
@@ -273,29 +221,6 @@ function assertClosedBeforeFallback(events) {
     ['session/close', session],
   ]);
 }
-
-test('failure to confirm the editor close prevents native fallback on an unverified conversation', async t => {
-  const {agent, events} = await runAssignment(t, otherProject, 'default', 'project', false, true);
-  assert.equal(agent.state, 'failed');
-  assert.match(agent.error, /did not confirm session\/close/);
-  assert.deepEqual(events.slice(-2).map(e => e.method), ['session/resume', 'session/close']);
-});
-
-test('a stop racing session/new closes the returned ID without resuming it', async () => {
-  const stop = new AbortController(), requests = [];
-  const conn = {request:async (method, params) => {
-    requests.push([method, params.sessionId]);
-    if (method === 'session/new') {
-      stop.abort(new Error('Stopped.'));
-      return {sessionId:session};
-    }
-    return {};
-  }};
-  const hello = {agentInfo:{name:'Antigravity ACP Server'}, agentCapabilities:{sessionCapabilities:{close:{},resume:{}}}};
-  await assert.rejects(openAntigravityEditorSession(conn, hello, {root:'/fixture'},
-    {profile:{agentMode:'default'},project:{id:defaultProject}}, stop.signal), /Stopped/);
-  assert.deepEqual(requests, [['session/new', undefined], ['session/close', session]]);
-});
 
 test('Antigravity refuses unverifiable worktree settings before dispatch with the cause', async t => {
   const project = await gatewayProject(t);

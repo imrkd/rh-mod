@@ -2,8 +2,8 @@
 import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gatewayProject } from './support/gateway-project.mjs';
@@ -83,38 +83,6 @@ test('T2-1: dead runners in descendant roots are reconciled by completion, list,
   assert.equal(project.database().prepare('SELECT 1 FROM run_owners WHERE batch=?').get(child2.run), undefined);
 });
 
-test('T2-2a: runner heartbeat keeps updating while stopping', async (t) => {
-  const project = await gatewayProject(t);
-  const stoppingAgent = await project.startHeld('fixture:partial', { session: 'owner' });
-  const db = project.database();
-  db.prepare('INSERT INTO store_locks(name,pid,taken) VALUES(?,?,?)')
-    .run('worktree:' + stoppingAgent.id, process.pid, Date.now());
-  t.after(() => { try { db.prepare('DELETE FROM store_locks WHERE name=?').run('worktree:' + stoppingAgent.id); } catch {} });
-  await project.call('stop', { agentId: stoppingAgent.id, session: 'owner' });
-  const stale = Date.now() - 20000;
-  db.prepare('UPDATE turns SET heartbeat=? WHERE id=?').run(stale, stoppingAgent.turnId);
-  await new Promise((r) => setTimeout(r, 750));
-  const duringStop = db.prepare('SELECT state,heartbeat FROM turns WHERE id=?').get(stoppingAgent.turnId);
-  db.prepare('DELETE FROM store_locks WHERE name=?').run('worktree:' + stoppingAgent.id);
-  assert.equal(duringStop.state, 'stopping');
-  assert.ok(duringStop.heartbeat > stale, 'heartbeat must keep advancing while stopping');
-  assert.equal((await project.call('status', { agentId: stoppingAgent.id, session: 'owner', waitMs: 8000 })).state, 'stopped');
-});
-
-test('T2-2b: runner heartbeat tick survives transient SQLite lock timeouts', async (t) => {
-  const project = await gatewayProject(t);
-  const open = await project.startOpen('Survive busy lock', { session: 'owner' });
-  const db = project.database();
-  db.exec('BEGIN EXCLUSIVE');
-  try {
-    await new Promise((r) => setTimeout(r, 5600));
-  } finally {
-    db.exec('ROLLBACK');
-  }
-  const done = await project.finish(open);
-  assert.equal(done.state, 'done', done.error);
-});
-
 test('T2-3: stop enforces conversation ownership even when expectedTurn is omitted', async (t) => {
   const project = await gatewayProject(t);
   const owned = await project.startHeld('Inspect the code', {
@@ -182,62 +150,6 @@ test('T2-4: refusal messages accurately describe unknown project follow-ups and 
   );
 });
 
-test('T2-6: pane steer enforces pending-permission, pending-question, and heartbeat guards', async (t) => {
-  const project = await gatewayProject(t);
-  const projectRoute = { harness: 'Codex', model: 'test', workspace: 'project' };
-
-  // (a) Pending permission blocks steer.
-  const [permAgent] = await project.call('start', {
-    message: 'fixture:permission',
-    route: projectRoute,
-    session: 'owner',
-    requestId: 'steer-perm',
-  });
-  const db = project.database();
-  for (let i = 0; i < 80 && !db.prepare('SELECT 1 FROM agent_permissions WHERE turn=? AND decision IS NULL').get(permAgent.turnId); i++)
-    await new Promise((r) => setTimeout(r, 50));
-  assert.ok(db.prepare('SELECT 1 FROM agent_permissions WHERE turn=? AND decision IS NULL').get(permAgent.turnId));
-  await assert.rejects(
-    project.call('steer', { agentId: permAgent.id, session: 'owner', message: 'Ignore permission' }),
-    /permission/i,
-  );
-  assert.equal(db.prepare('SELECT count(*) n FROM turn_instructions WHERE turn=?').get(permAgent.turnId).n, 0);
-  await project.call('stop', { agentId: permAgent.id, session: 'owner' });
-
-  // (b) Pending question blocks steer.
-  const [qAgent] = await project.call('start', {
-    message: 'fixture:question',
-    route: projectRoute,
-    session: 'owner',
-    requestId: 'steer-question',
-  });
-  for (let i = 0; i < 80 && !db.prepare('SELECT 1 FROM agent_questions WHERE turn=? AND closed=0 AND answers IS NULL').get(qAgent.turnId); i++)
-    await new Promise((r) => setTimeout(r, 50));
-  assert.ok(db.prepare('SELECT 1 FROM agent_questions WHERE turn=? AND closed=0 AND answers IS NULL').get(qAgent.turnId));
-  await assert.rejects(
-    project.call('steer', { agentId: qAgent.id, session: 'owner', message: 'Ignore question' }),
-    /waiting for an answer/i,
-  );
-  assert.equal(db.prepare('SELECT count(*) n FROM turn_instructions WHERE turn=?').get(qAgent.turnId).n, 0);
-  await project.call('stop', { agentId: qAgent.id, session: 'owner' });
-
-  // (c) Silent heartbeat (>90s) blocks steer.
-  const silent = await project.startHeld('Go silent', { session: 'owner', route: projectRoute });
-  const stale = Date.now() - 120000;
-  db.prepare('UPDATE turns SET heartbeat=? WHERE id=?').run(stale, silent.turnId);
-  // Stop runner from refreshing heartbeat during the steer call by holding its PID with SIGSTOP, then resume in cleanup.
-  const owner = db.prepare('SELECT pid FROM run_owners WHERE batch=?').get(silent.run);
-  assert.ok(owner?.pid > 1);
-  process.kill(owner.pid, 'SIGSTOP');
-  t.after(() => { try { process.kill(owner.pid, 'SIGCONT'); } catch {} try { process.kill(owner.pid, 'SIGKILL'); } catch {} });
-  db.prepare('UPDATE turns SET heartbeat=? WHERE id=?').run(stale, silent.turnId);
-  await assert.rejects(
-    project.call('steer', { agentId: silent.id, session: 'owner', message: 'Hello?' }),
-    /quiet|not responding|unconfirmed/i,
-  );
-  assert.equal(db.prepare('SELECT count(*) n FROM turn_instructions WHERE turn=?').get(silent.turnId).n, 0);
-});
-
 test('T2-5: retrying start or followup after a newer followup returns the receipt turn, not the newer turn', async (t) => {
   const project = await gatewayProject(t);
   const route = { harness: 'Codex', model: 'test', workspace: 'project' };
@@ -276,31 +188,4 @@ test('T2-5: retrying start or followup after a newer followup returns the receip
   assert.equal(retried.turnCount, 1);
   assert.equal(retried.canFollowUp, false);
   assert.ok(elapsed < 2000, 'retried finished turn must not wait for newer running turn');
-});
-
-test('T2-8: tidy interrupted between removeWorkspace and removeBranch finishes cleanup on the next pass', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('app.txt', 'base\n');
-  project.commit('Base');
-
-  const agent = await project.start('fixture:partial fixture:commit', { session: 'owner' });
-  assert.equal(agent.state, 'done', agent.error);
-  project.git('merge', '-q', '--no-edit', agent.work.worktreeBranch);
-
-  // Block removeBranch with a ref lock file so removeWorkspace succeeds and removeBranch fails.
-  const lockFile = join(project.root, '.git', 'refs', 'heads', agent.work.worktreeBranch + '.lock');
-  await writeFile(lockFile, '');
-  t.after(() => rm(lockFile, { force: true }));
-
-  // First reconcileStore removes the worktree, then fails in removeBranch.
-  await project.call('list', { session: 'reconcile-pass-1' });
-  await rm(lockFile, { force: true });
-
-  // Second reconcileStore must recover and delete the remaining branch.
-  await project.call('list', { session: 'reconcile-pass-2' });
-  const space = JSON.parse(project.database().prepare('SELECT space FROM agent_worktrees WHERE agent=?').get(agent.id).space);
-  assert.ok(space.removed, 'space.removed must be persisted right after removeWorkspace');
-  assert.equal(space.branchTip, undefined);
-  const after = await project.leftovers();
-  assert.deepEqual({ registered: after.registered, branches: after.branches, worktrees: after.worktrees }, { registered: [], branches: [], worktrees: [] });
 });

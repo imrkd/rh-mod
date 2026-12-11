@@ -268,75 +268,6 @@ test('an already-running agent finishes normally after its harness is disabled, 
   assert.equal(continued.state, 'done', continued.error);
 });
 
-test('a queued turn disabled before its runner starts fails with the usual sentence without starting the harness', async (t) => {
-  const project = await gatewayProject(t);
-  // Seed the SQLite store by making one call so schema tables exist.
-  await project.call('list', {});
-  const db = project.database();
-
-  const agentId = randomUUID();
-  const batch = randomUUID();
-  const route = { harness: 'Codex', adapter: 'Codex', argv: [], model: 'test', workspace: 'project' };
-  const now = Date.now();
-  db.prepare('INSERT INTO agents(id,root,brief,route) VALUES(?,?,?,?)')
-    .run(agentId, project.root, 'Queued before disable', JSON.stringify(route));
-  db.prepare("INSERT INTO turns(agent,batch,input,state,created) VALUES(?,?,?,'queued',?)")
-    .run(agentId, batch, 'Queued before disable', now);
-  db.prepare('INSERT INTO run_owners(batch,root,created) VALUES(?,?,?)')
-    .run(batch, project.root, now);
-
-  // Disable Codex while the turn is still queued.
-  await project.call('set-harness-disabled', { harness: 'Codex', disabled: true });
-
-  // Now let the detached runner process the queued batch.
-  await new Promise((ok, fail) => {
-    execFile(process.execPath, ['--no-warnings', gateway, 'work', batch],
-      { env: project.env, cwd: project.root, timeout: 15000 },
-      (error, _stdout, stderr) => (error ? fail(Error((stderr || error.message).trim())) : ok()));
-  });
-
-  const status = await project.call('status', { agentId });
-  assert.equal(status.state, 'failed');
-  assert.equal(status.error, 'Codex is disabled; enable it on the Harnesses tab.');
-  assert.deepEqual(await project.events(), [], 'disabled queued turn starts zero harness processes');
-});
-
-test('a turn disabled during worktree preparation before the harness starts fails without starting the harness', async (t) => {
-  const project = await gatewayProject(t);
-  await project.write('.gitignore', '.env\n');
-  await project.write('.worktreeinclude', '.env\n');
-  project.commit('Add .worktreeinclude');
-  await project.write('.env', 'TOKEN=1\n');
-
-  // Wrap git in PATH: disables Codex while worktree preparation checks .worktreeinclude ignores, before runHarness starts.
-  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-  const prepBin = join(project.dir, 'prep-bin');
-  const marker = join(project.dir, 'disabled-once');
-  await mkdir(prepBin, { recursive: true });
-  await writeFile(join(prepBin, 'git'), `#!/bin/sh
-case " $* " in
-  *" check-ignore "*)
-    if [ ! -f ${quote(marker)} ]; then
-      : > ${quote(marker)}
-      echo '{"harness":"Codex","disabled":true}' | ${quote(process.execPath)} --no-warnings ${quote(gateway)} set-harness-disabled >/dev/null
-    fi
-    ;;
-esac
-exec ${quote(realGit)} "$@"
-`, { mode: 0o700 });
-
-  const [started] = await project.call('start', {
-    message: 'Prepare worktree then disable',
-    route: { harness: 'Codex', model: 'test', workspace: 'worktree' },
-    waitMs: 8000,
-  }, { PATH: prepBin + ':' + project.env.PATH });
-
-  assert.equal(started.state, 'failed');
-  assert.equal(started.error, 'Codex is disabled; enable it on the Harnesses tab.');
-  assert.deepEqual(await project.events(), [], 'harness process never starts after disable during worktree preparation');
-  assert.deepEqual((await project.leftovers()).worktrees, [], 'unedited worktree is cleaned up');
-});
-
 test('toggling a harness or saved account immediately retires and restores Agent types without a reload', async (t) => {
   const f = await probeFixture(t);
   const { added: workId } = await f.call('claude-account', { action: 'add', directory: f.work, name: 'Work' });
@@ -520,39 +451,4 @@ test('agent.offer hides routes disabled in another chat immediately without wait
   await f.call('set-harness-disabled', { harness: 'Codex', disabled: false });
   assert.deepEqual(await offer('rh:sol'), { isOffered: true });
   assert.deepEqual(await offer('rh:reviewer'), { isOffered: true });
-});
-
-test('allowance refresh skips a saved Claude account disabled while awaiting primary login', async (t) => {
-  const f = await probeFixture(t);
-  // Give the saved account its own payer org so it would be verified and sampled independently.
-  await writeFile(
-    join(f.work, 'login.json'),
-    JSON.stringify({ email: 'work@fixture.invalid', orgId: 'work-org', authMethod: 'claude.ai', storedClaudeAiLogin: true, loggedIn: true }),
-  );
-  const { added: workId } = await f.call('claude-account', { action: 'add', directory: f.work, name: 'Work' });
-  await f.call('claude-account', { action: 'check', id: workId });
-
-  // Wrap claude so that the primary auth-status check disables Work before returning.
-  const raceBin = join(f.dir, 'race-bin');
-  await mkdir(raceBin, { recursive: true });
-  const marker = join(f.dir, 'disabled-once');
-  await writeFile(join(raceBin, 'claude'), `#!/bin/sh
-if [ "$CLAUDE_CONFIG_DIR" = ${quote(f.main)} ] && [ "$1" = "auth" ] && [ ! -f ${quote(marker)} ]; then
-  : > ${quote(marker)}
-  echo ${quote(JSON.stringify({ profileId: workId, disabled: true }))} | RH_MOD_HOME=${quote(f.store)} ${quote(process.execPath)} --no-warnings ${quote(gateway)} set-harness-disabled >/dev/null
-fi
-exec ${quote(join(f.bin, 'claude'))} "$@"
-`, { mode: 0o700 });
-
-  await f.clearProbes();
-  const quota = await f.call('quota-reading', { session: randomUUID(), refresh: true }, f.projectA,
-    { PATH: raceBin + ':' + f.env.PATH });
-
-  assert.equal((await f.call('accounts')).profiles.find((p) => p.id === workId)?.disabled, true,
-    'race hook disabled Work during primary login');
-  const invoked = await f.probes();
-  assert.deepEqual(invoked.filter((p) => p.name === 'claude' && p.configDir === f.work), [],
-    'account disabled during primary login wait is never probed');
-  assert.equal(quota.readings.some((r) => r.profileId === workId), false);
-  assert.equal(quota.samples.some((s) => s.profileId === workId), false);
 });

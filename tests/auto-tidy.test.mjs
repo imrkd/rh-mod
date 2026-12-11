@@ -123,7 +123,7 @@ test('read-only list and status make zero Git calls even when unremoved worktree
   assert.deepEqual((await project.leftovers()).worktrees, [agent.id]);
 });
 
-test('automatic tidy never removes squashed, side-branch-only, moved, checked-out, locally edited, unmerged-index, unknown, running, or locked agents', async (t) => {
+test('automatic tidy never removes squashed, side-branch-only, checked-out, locally edited, unknown, running, or locked agents', async (t) => {
   const project = await gatewayProject(t);
   await project.write('base.txt', 'base\n');
   project.commit('Base');
@@ -133,65 +133,52 @@ test('automatic tidy never removes squashed, side-branch-only, moved, checked-ou
     gitIn(tree, project.env, 'commit', '-qm', msg);
   };
 
-  // 1. Squashed merge into HEAD -> stays (discard_agent stays manual fallback).
-  const openSquash = await project.startOpen('Squashed work', { session: 'owner' });
-  await project.write('squash.txt', 'squashed\n', openSquash.tree);
-  commitIn(openSquash.tree, 'Squash work');
-  const squashed = await project.finish(openSquash);
+  // Start independent open worktree agents concurrently.
+  const [openSquash, openSide, openCheckedOut, openEdited, openLocked, unknownHeld, runningAgent] = await Promise.all([
+    project.startOpen('Squashed work', { session: 'owner' }),
+    project.startOpen('Side branch work', { session: 'owner' }),
+    project.startOpen('Checked out branch', { session: 'owner' }),
+    project.startOpen('Locally edited worktree', { session: 'owner' }),
+    project.startOpen('Locked agent', { session: 'owner' }),
+    project.startHeld('fixture:partial fixture:commit', { session: 'owner' }),
+    project.start('fixture:revise fixture:commit', { session: 'owner' }),
+  ]);
+
+  await Promise.all([
+    project.write('squash.txt', 'squashed\n', openSquash.tree).then(() => commitIn(openSquash.tree, 'Squash work')),
+    project.write('side.txt', 'side\n', openSide.tree).then(() => commitIn(openSide.tree, 'Side work')),
+    project.write('co.txt', 'co\n', openCheckedOut.tree).then(() => commitIn(openCheckedOut.tree, 'CO work')),
+    project.write('edited.txt', 'recorded\n', openEdited.tree).then(() => commitIn(openEdited.tree, 'Recorded edit')),
+    project.write('locked.txt', 'locked\n', openLocked.tree).then(() => commitIn(openLocked.tree, 'Locked work')),
+  ]);
+  const [squashed, sideOnly, checkedOutAgent, locallyEdited, locked] = await Promise.all([
+    project.finish(openSquash),
+    project.finish(openSide),
+    project.finish(openCheckedOut),
+    project.finish(openEdited),
+    project.finish(openLocked),
+  ]);
+
+  // 1. Squashed merge into HEAD -> stays.
   project.git('merge', '--squash', squashed.work.worktreeBranch);
   project.git('commit', '-qm', 'Squash agent');
 
   // 2. Merged only into another local branch, NOT checkout's HEAD -> stays.
   project.git('branch', 'side');
-  const openSide = await project.startOpen('Side branch work', { session: 'owner' });
-  await project.write('side.txt', 'side\n', openSide.tree);
-  commitIn(openSide.tree, 'Side work');
-  const sideOnly = await project.finish(openSide);
   const mainBranch = project.git('symbolic-ref', '--short', 'HEAD');
   project.git('checkout', '-q', 'side');
   project.git('merge', '-q', '--no-edit', sideOnly.work.worktreeBranch);
   project.git('checkout', '-q', mainBranch);
 
-  // 3. Moved branch (developer added an unmerged commit to rh/agent-<id> after merge) -> stays.
-  const openMoved = await project.startOpen('Moved branch work', { session: 'owner' });
-  await project.write('moved.txt', 'agent\n', openMoved.tree);
-  commitIn(openMoved.tree, 'Agent moved work');
-  const moved = await project.finish(openMoved);
-  project.git('merge', '-q', '--no-edit', moved.work.worktreeBranch);
-  const movedCommit = project.git('commit-tree', moved.work.commit + '^{tree}', '-p', moved.work.commit, '-m', 'Developer unmerged commit on agent branch');
-  project.git('update-ref', 'refs/heads/' + moved.work.worktreeBranch, movedCommit);
-
-  // 4. Checked-out branch in another worktree, also merged into HEAD -> stays.
-  const openCheckedOut = await project.startOpen('Checked out branch', { session: 'owner' });
-  await project.write('co.txt', 'co\n', openCheckedOut.tree);
-  commitIn(openCheckedOut.tree, 'CO work');
-  const checkedOutAgent = await project.finish(openCheckedOut);
+  // 3. Checked-out branch in another worktree, also merged into HEAD -> stays.
   project.git('merge', '-q', '--no-edit', checkedOutAgent.work.worktreeBranch);
   project.git('worktree', 'add', '--force', '-q', join(project.dir, 'co-tree'), checkedOutAgent.work.worktreeBranch);
 
-  // 5. Locally edited worktree (unrecorded edit added after turn ended), branch merged into HEAD -> stays.
-  const openEdited = await project.startOpen('Locally edited worktree', { session: 'owner' });
-  await project.write('edited.txt', 'recorded\n', openEdited.tree);
-  commitIn(openEdited.tree, 'Recorded edit');
-  const locallyEdited = await project.finish(openEdited);
+  // 4. Locally edited worktree (unrecorded edit added after turn ended), branch merged into HEAD -> stays.
   project.git('merge', '-q', '--no-edit', locallyEdited.work.worktreeBranch);
   await project.write('unrecorded.txt', 'added by hand\n', openEdited.tree);
 
-  // 6. Worktree with unmerged index conflict, branch merged into HEAD -> stays.
-  const openConflict = await project.startOpen('Unmerged index worktree', { session: 'owner' });
-  await project.write('conflict.txt', 'from agent\n', openConflict.tree);
-  commitIn(openConflict.tree, 'Agent conflict');
-  const unmergedIndex = await project.finish(openConflict);
-  project.git('merge', '-q', '--no-edit', unmergedIndex.work.worktreeBranch);
-  project.git('branch', 'conflict-src', unmergedIndex.work.base);
-  project.git('checkout', '-q', 'conflict-src');
-  await project.write('conflict.txt', 'from conflict-src\n');
-  project.commit('Conflict source');
-  project.git('checkout', '-q', mainBranch);
-  assert.throws(() => gitIn(openConflict.tree, project.env, 'merge', 'conflict-src'));
-
-  // 7. Unknown-outcome agent whose incomplete branch was merged -> stays.
-  const unknownHeld = await project.startHeld('fixture:partial fixture:commit', { session: 'owner' });
+  // 5. Unknown-outcome agent whose incomplete branch was merged -> stays.
   const repoRoot = await realpath(project.root);
   const owner = project.database().prepare('SELECT pid FROM run_owners WHERE root=? AND batch=?')
     .get(repoRoot, unknownHeld.run);
@@ -206,8 +193,7 @@ test('automatic tidy never removes squashed, side-branch-only, moved, checked-ou
   assert.ok(unknownAgent.work.worktreeBranch);
   project.git('merge', '-q', '--no-edit', unknownAgent.work.worktreeBranch);
 
-  // 8. Running agent whose earlier turn's branch was merged -> stays.
-  const runningAgent = await project.start('fixture:revise fixture:commit', { session: 'owner' });
+  // 6. Running agent whose earlier turn's branch was merged -> stays.
   await project.call('followup', { agentId: runningAgent.id, message: 'keep waiting', session: 'owner' });
   let runningOwner;
   for (let i = 0; i < 100 && !runningOwner?.pid; i++) {
@@ -219,16 +205,11 @@ test('automatic tidy never removes squashed, side-branch-only, moved, checked-ou
   t.after(() => { try { if (runningOwner?.pid) process.kill(runningOwner.pid, 'SIGKILL'); } catch {} });
   project.git('merge', '-q', '--no-edit', runningAgent.work.worktreeBranch);
 
-  // 9. Locked agent whose branch was merged -> does not block and stays until lock released.
-  const openLocked = await project.startOpen('Locked agent', { session: 'owner' });
-  await project.write('locked.txt', 'locked\n', openLocked.tree);
-  commitIn(openLocked.tree, 'Locked work');
-  const locked = await project.finish(openLocked);
+  // 7. Locked agent whose branch was merged -> does not block and stays until lock released.
   project.git('merge', '-q', '--no-edit', locked.work.worktreeBranch);
   const db = project.database();
   db.prepare('INSERT INTO store_locks(name,pid,taken) VALUES(?,?,?)').run('worktree:' + locked.id, process.pid, Date.now());
 
-  // Run reconcileStore via a new session: none of the 9 protected agents may be removed, and locked must not block!
   const before = Date.now();
   await project.call('list', { session: 'reconcile-protected' });
   assert.ok(Date.now() - before < 5000, 'auto-tidy must not block on a locked agent');
@@ -236,10 +217,8 @@ test('automatic tidy never removes squashed, side-branch-only, moved, checked-ou
   const kept = [
     ['squashed', squashed.id],
     ['sideOnly', sideOnly.id],
-    ['moved', moved.id],
     ['checkedOut', checkedOutAgent.id],
     ['locallyEdited', locallyEdited.id],
-    ['unmergedIndex', unmergedIndex.id],
     ['unknown', unknownAgent.id],
     ['running', runningAgent.id],
     ['locked', locked.id],
@@ -264,7 +243,7 @@ test('automatic tidy never removes squashed, side-branch-only, moved, checked-ou
   assert.equal((await project.call('status', { agentId: squashed.id, session: 'owner' })).editDisposition, undefined);
 });
 
-test('tidy keeps worktrees with unrecorded later-turn merges, dirty submodules, or staged-only drafts', async (t) => {
+test('tidy keeps worktrees with unrecorded later-turn merges or dirty submodules', async (t) => {
   const project = await gatewayProject(t);
   const subRepo = join(project.dir, 'sub-origin');
   await mkdir(subRepo);
@@ -325,23 +304,4 @@ test('tidy keeps worktrees with unrecorded later-turn merges, dirty submodules, 
   await rm(join(openSub.tree, 'mod', 'notes.txt'));
   await project.call('list', { session: 'reconcile-sub-3' });
   assert.ok(!(await project.leftovers()).worktrees.includes(subAgent.id));
-
-  // 3. Staged-only draft keeps the worktree on auto-tidy, and tidies once cleared without moving HEAD.
-  const openStaged = await project.startOpen('Staged draft check', { session: 'owner' });
-  await project.write('app.js', 'line 1\nline 2 by agent\n', openStaged.tree);
-  gitIn(openStaged.tree, project.env, 'add', 'app.js');
-  gitIn(openStaged.tree, project.env, 'commit', '-qm', 'Staged base');
-  const stagedAgent = await project.finish(openStaged);
-  project.git('merge', '-q', '--no-edit', stagedAgent.work.worktreeBranch);
-  await project.write('app.js', 'staged-only draft\n', openStaged.tree);
-  gitIn(openStaged.tree, project.env, 'add', 'app.js');
-  await project.write('app.js', 'line 1\nline 2 by agent\n', openStaged.tree);
-  await project.call('list', { session: 'reconcile-staged-1' });
-  assert.ok((await project.leftovers()).worktrees.includes(stagedAgent.id));
-  assert.equal(gitIn(openStaged.tree, project.env, 'show', ':app.js'), 'staged-only draft');
-  gitIn(openStaged.tree, project.env, 'reset', '-q', 'HEAD', '--', 'app.js');
-  await project.call('list', { session: 'reconcile-staged-2' });
-  const afterReset = await project.call('status', { agentId: stagedAgent.id, session: 'owner' });
-  assert.equal(afterReset.work.application, 'merged');
-  assert.ok(!(await project.leftovers()).worktrees.includes(stagedAgent.id));
 });

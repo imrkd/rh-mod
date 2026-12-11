@@ -8,7 +8,7 @@
   "scripts": {
     "test:unit": "node scripts/test-in-container.mjs sh -c 'node --test tests/*.test.mjs'",
     "test:plugin": "node scripts/test-in-container.mjs claude plugin validate . && node scripts/test-in-container.mjs claude plugin validate plugins/rh && node scripts/test-in-container.mjs claude plugin test plugins/rh",
-    "test:installed": "for suite in installed-pane review-journey public-install package-install claude-handoff claude-native installed-antigravity-write installed-clis installed-native-settings installed-permission installed-steering model-routes permission-dialog-probe; do node scripts/test-in-container.mjs node tests/$suite.mjs || exit; done"
+    "test:installed": "node scripts/test-in-container.mjs --installed"
   },
   "devDependencies": {
     "@xterm/headless": "^5.5.0",

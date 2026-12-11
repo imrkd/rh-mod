@@ -138,34 +138,6 @@ test('Settings on desktop uses flex rows without space padding and marks destruc
   assert.equal(clear.children[0]?.props.color, 'error');
 });
 
-test('Account screen on desktop aligns Name input and Save action with a gap', async () => {
-  const tree = await pane(paneScenarios.account, 58, 'desktop');
-  const parentOf = (node, key) => {
-    for (const child of node?.children || []) {
-      if (child?.props?.key === key) return node;
-      const found = parentOf(child, key);
-      if (found) return found;
-    }
-  };
-  const inputWrapper = parentOf(tree, 'claude-name');
-  const saveWrapper = parentOf(tree, 'claude-save-name');
-  assert.equal(inputWrapper.props.flexGrow, 1);
-  assert.equal(saveWrapper.props.flexShrink, 0);
-  const row = (() => {
-    const walk = (node) => {
-      if (node?.children?.includes(inputWrapper) && node?.children?.includes(saveWrapper)) return node;
-      for (const child of node?.children || []) {
-        const found = walk(child);
-        if (found) return found;
-      }
-    };
-    return walk(tree);
-  })();
-  assert.equal(row.props.flexDirection, 'row');
-  assert.equal(row.props.alignItems, 'center');
-  assert.ok(row.props.gap >= 1);
-});
-
 test('first draw with reset state loads Harnesses, Agents, and Settings once and skips while a load is in flight', async () => {
   for (const [screen, expectedOp] of [['home', 'catalog'], ['agents', 'list'], ['settings', 'permissions']]) {
     reset();

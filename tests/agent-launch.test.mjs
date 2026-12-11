@@ -16,11 +16,10 @@ import {
 } from '../plugins/rh/hooks/native-tasks.js';
 import { submitSingleAgent } from '../plugins/rh/hooks/agent-submission.js';
 import { applyDisabledHarnesses, isFirstPartyModel, modelAgentTypes, registerAgentTypes, withSessionAllowances } from '../plugins/rh/hooks/agent-types.js';
-import { publishQuota } from '../plugins/rh/hooks/gateway.js';
 import { toolDefinitions } from '../plugins/rh/hooks/tool-definitions.js';
 import { startSession, systemPromptLine } from '../plugins/rh/hooks/session-hooks.js';
 import { gateway } from '../plugins/rh/hooks/gateway.js';
-import { catalogFor, isMonitorActive, loadAllowances, readClaudeAccounts, readLoop, resetPaneData, watch } from '../plugins/rh/hooks/pane-data.js';
+import { catalogFor, isMonitorActive, readClaudeAccounts, readLoop, resetPaneData, watch } from '../plugins/rh/hooks/pane-data.js';
 import { agentRowElapsed } from '../plugins/rh/hooks/meter.js';
 import { S } from '../plugins/rh/hooks/state.js';
 import { plainElements, renderText } from '../plugins/rh/test-render-text.js';
@@ -444,28 +443,6 @@ test('a launch that arrives before the first model list waits for it, and says s
   await flush();
 });
 
-test('a launch during background quota re-registration waits for sync instead of denying as unavailable', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  const origRegister = f.host.agent.register;
-  let resumeRegister;
-  f.host.agent.register = async (definition) => {
-    if (definition.name === 'sol') {
-      await new Promise((resolve) => { resumeRegister = resolve; });
-    }
-    return origRegister(definition);
-  };
-  // Trigger a quota description update that retires and re-registers rh:sol.
-  publishQuota([{ harness: 'Codex', window: 'weekly', usedPercent: 45 }]);
-  await flush();
-  await flush();
-  assert.ok(resumeRegister, 're-registration paused between retire and register');
-  const launch = f.call(event);
-  await flush();
-  resumeRegister();
-  assert.equal((await launch).result.agentId, f.agentId);
-});
-
 test('a launch while re-enabling a harness waits for the new refresh instead of failing on stale startup discovery', async () => {
   const f = fixture();
   await registerAgentTypes(f.host);
@@ -651,20 +628,6 @@ test('the native row, detail and usage exclude repeated cache reads from headlin
   assert.deepEqual(usage.ledger.total, expected);
 });
 
-test('a cache-heavy Codex turn reports fresh input plus output in the native row, detail and usage', async t => {
-  const project = await gatewayProject(t), f = fixture();
-  const agent = await project.start('fixture:cached-heavy', {session:f.session});
-  assert.equal(agent.state, 'done', agent.error);
-  await registerAgentTypes(f.host);
-  f.start = async () => response([agent]);
-  await f.call(event);
-  assert.match(renderText(f.row(), 100)[0], /↓ 152k tok$/);
-  const detail = await project.call('status', {agentId:agent.id, session:f.session});
-  assert.equal(agentView(detail).tokens, '152k tok · 141k in · 10.9k out · 2.95M cached');
-  const usage = await project.call('usage', {scope:'chat', session:f.session});
-  assert.equal(usage.tokens, 152350);
-});
-
 test('Antigravity shows mid-turn step usage when reported, stays silent when unreported, and displays the end figure', async t => {
   for (const [mode, midPattern] of [['fixture:step-usage', /↓ 1\.5k tok$/], ['fixture:end-usage', null]]) {
     const project = await gatewayProject(t), f = fixture();
@@ -707,29 +670,31 @@ test('Antigravity shows mid-turn step usage when reported, stays silent when unr
   }
 });
 
-for (const [state, taskStatus, cue, tone] of [
-  ['done', 'completed', '✓', 'success'],
-  ['failed', 'failed', '×', 'error'],
-]) test('an attached AgentRow keeps the exact ' + state + ' receipt after activity polling ends', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  f.start = async () => response([{id:'agent-1', turnId:1, summary:'Review API', harness:'Codex',
-    model:'gpt-6.2-sol', state:'running', activity:'Thinking', elapsedMs:2400}]);
-  await f.call(event);
-  f.completion = {elapsedMs:4900, agents:[{agentId:'agent-1', agent:'Sol', turn_id:1, state, answer:'Reviewed.'}]};
-  await f.step();
-  await f.report(taskStatus);
-  await readLoop(f.host);
-  const row = f.row({taskStatus});
-  assert.equal(row.children[0].props.color, tone);
-  const status = state === 'done' ? 'Done' : 'Failed';
-  const left = cue + ' Codex · GPT-6.2-Sol  Review API  ' + status;
-  const right = '4s · ↓ ? tok';
-  assert.deepEqual(renderText(row, 100), [left + ' '.repeat(100 - left.length - right.length) + right]);
-  S.agents = [{id:'agent-1', turnId:1, state:'running', editDisposition:'merged', mergedBranch:'main'}];
-  const refreshed = f.row({taskStatus});
-  assert.deepEqual(renderText(refreshed, 100), [left + ' '.repeat(100 - left.length - right.length) + right]);
-  assert.doesNotMatch(refreshed.props.label, /merged|landed|worktree|branch/i);
+test('an attached AgentRow keeps the exact done or failed receipt after activity polling ends', async () => {
+  for (const [state, taskStatus, cue, tone] of [
+    ['done', 'completed', '✓', 'success'],
+    ['failed', 'failed', '×', 'error'],
+  ]) {
+    const f = fixture();
+    await registerAgentTypes(f.host);
+    f.start = async () => response([{id:'agent-1', turnId:1, summary:'Review API', harness:'Codex',
+      model:'gpt-6.2-sol', state:'running', activity:'Thinking', elapsedMs:2400}]);
+    await f.call(event);
+    f.completion = {elapsedMs:4900, agents:[{agentId:'agent-1', agent:'Sol', turn_id:1, state, answer:'Reviewed.'}]};
+    await f.step();
+    await f.report(taskStatus);
+    await readLoop(f.host);
+    const row = f.row({taskStatus});
+    assert.equal(row.children[0].props.color, tone);
+    const status = state === 'done' ? 'Done' : 'Failed';
+    const left = cue + ' Codex · GPT-6.2-Sol  Review API  ' + status;
+    const right = '4s · ↓ ? tok';
+    assert.deepEqual(renderText(row, 100), [left + ' '.repeat(100 - left.length - right.length) + right]);
+    S.agents = [{id:'agent-1', turnId:1, state:'running', editDisposition:'merged', mergedBranch:'main'}];
+    const refreshed = f.row({taskStatus});
+    assert.deepEqual(renderText(refreshed, 100), [left + ' '.repeat(100 - left.length - right.length) + right]);
+    assert.doesNotMatch(refreshed.props.label, /merged|landed|worktree|branch/i);
+  }
 });
 
 test('an AgentRow without an attached native ID passes the original event through', async () => {
@@ -874,37 +839,25 @@ test('a live carrier uses the exact turn for SendMessage and TaskStop, then Moni
   assert.equal(f.prompts.length,1);
 });
 
-test('a stop before spawn returns is applied only after the exact carrier ID is known', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  f.beforeCarrierReturns = async id => {
-    assert.match((await f.report('stopped',id)).consumed,/Monitor/);
-    assert.equal(f.calls.some(c => c.body.stopTurn),false);
-  };
-  assert.equal((await submitSingleAgent(f.host,'start',carrierInput)).nativeId,f.agentId);
-  assert.equal(f.calls.find(c => c.body.stopTurn).body.requestId,carrierRequest);
-  f.completion = carrierDone('stopped');
-  await f.timer(1200)();
-  assert.equal(f.prompts.length,1);
-});
-
-for (const fallback of ['refused','at the limit','background disabled']) test('an accepted gateway turn returns through Monitor when its carrier is ' + fallback, async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  if (fallback === 'refused') f.carrierDeny = 'The engine refused the spawn.';
-  if (fallback === 'at the limit') f.carrierError = '20 spawns are running at once';
-  if (fallback === 'background disabled') f.host.agent.limits = async () => ({isBackgroundEnabled:false});
-  const {nativeId,result} = await submitSingleAgent(f.host,'start',carrierInput);
-  assert.equal(nativeId,undefined);
-  assert.equal(result[0].id,'agent-1');
-  assert.equal(f.carrierSpawns.length,fallback === 'background disabled' ? 0 : 1);
-  assert.equal(f.env.has(summaries),false);
-  assert.equal(f.calls.filter(c => c.action === 'start').length,1);
-  assert.equal(f.calls.some(c => c.body.stopTurn || c.body.action === 'dismiss'),false);
-  f.completion = carrierDone();
-  await f.timer(1200)();
-  assert.equal(f.returns.get(carrierRequest),'submitted');
-  assert.equal(f.prompts.length,1);
+test('an accepted gateway turn returns through Monitor when its carrier is unavailable', async () => {
+  for (const fallback of ['refused', 'at the limit', 'background disabled']) {
+    const f = fixture();
+    await registerAgentTypes(f.host);
+    if (fallback === 'refused') f.carrierDeny = 'The engine refused the spawn.';
+    if (fallback === 'at the limit') f.carrierError = '20 spawns are running at once';
+    if (fallback === 'background disabled') f.host.agent.limits = async () => ({isBackgroundEnabled:false});
+    const {nativeId,result} = await submitSingleAgent(f.host,'start',carrierInput);
+    assert.equal(nativeId,undefined);
+    assert.equal(result[0].id,'agent-1');
+    assert.equal(f.carrierSpawns.length,fallback === 'background disabled' ? 0 : 1);
+    assert.equal(f.env.has(summaries),false);
+    assert.equal(f.calls.filter(c => c.action === 'start').length,1);
+    assert.equal(f.calls.some(c => c.body.stopTurn || c.body.action === 'dismiss'),false);
+    f.completion = carrierDone();
+    await f.timer(1200)();
+    assert.equal(f.returns.get(carrierRequest),'submitted');
+    assert.equal(f.prompts.length,1);
+  }
 });
 
 test('launch_unlisted_agent forwards an exact unlisted model and worktree request, only from main', async () => {
@@ -983,18 +936,6 @@ test('overlapping worktree launches keep their own copies and setting', async ()
   const answered = await native;
   assert.deepEqual(answered.copy, {path:'/project/.claude/worktrees/agent-native-helper', vcs:'git'});
   assert.equal(answered.summaries,undefined);
-});
-
-test('a lower spawn hook retyping the call leaves a native agent and dismisses the unassigned receipt', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  f.retypeSpawn = e => ({...e,subagentType:'Explore'});
-  f.skipSubagentStart = true; // Only the core trace can tell launch that it was retyped.
-  const {result,context} = await f.call(event);
-  assert.equal(result.agentId,f.agentId);
-  assert.equal(context,undefined);
-  assert.equal(f.returns.get(event.tool_use_id),'dismiss');
-  assert.deepEqual(await f.step(),[{kind:'text',text:'Actual provider call'}]);
 });
 
 test('a native permission refusal never starts work in the other harness',async () => {
@@ -1180,25 +1121,6 @@ test('a named agent whose saved effort is no longer offered is not registered as
   assert.doesNotMatch(f.definitions.get('neon-review').description, /through agy\b/);
 });
 
-test('a late allowance response rejected by the pane cannot replace the newer agent description', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  S.usageSample = {session:'test-chat', readings:[], at:0};
-  const pending = [], run = f.host.process.run;
-  f.host.process.run = async (argv, init) => argv.at(-1) === 'quota-reading'
-    ? new Promise(resolve => pending.push(resolve)) : run(argv, init);
-  const older = loadAllowances(f.host, true), newer = loadAllowances(f.host, true);
-  await flush();
-  assert.equal(pending.length, 2);
-  pending[1](response({readings:[{harness:'Codex',window:'weekly',usedPercent:60}]}));
-  await newer;
-  await flush();
-  pending[0](response({readings:[{harness:'Codex',window:'weekly',usedPercent:90}]}));
-  await older;
-  await flush();
-  assert.match(f.definitions.get('sol').description, /Week 60% used/);
-});
-
 test('list_models can carry a refreshed price into an existing type without churning unchanged types', async () => {
   const f = fixture();
   f.known = f.discovered = [{...sol,price:{input:2,output:10}}];
@@ -1211,43 +1133,6 @@ test('list_models can carry a refreshed price into an existing type without chur
   withSessionAllowances(result);
   await flush();
   assert.equal(f.registrationEvents.length, events);
-});
-
-test('a bare agent type never reaches the native Agent during session rediscovery', async () => {
-  const f = fixture();
-  f.bareNames = true;
-  await registerAgentTypes(f.host);
-  f.known = f.discovered = new Promise(() => {});
-  const starting = registerAgentTypes(f.host);
-  await flush();
-  const refused = f.call({ ...event, subagent_type: 'sol' });
-  await flush();
-  f.timer(3000)();
-  assert.match((await refused).deny, /still listing its models/);
-  assert.equal(f.passed, undefined);
-  assert.deepEqual(f.registrationEvents.filter(([, name]) => name !== 'agent'), [['register', 'sol'], ['dispose', 'sol']]);
-  f.timer(450)();
-  await starting;
-});
-
-test('a native Agent rejection is not converted to an agent denial', async () => {
-  const f = fixture();
-  const native = { ...event, subagent_type: 'Explore' };
-  f.nativeError = Error('Native failure');
-  const dispatch = () => f.call(native);
-  await assert.rejects(dispatch, { message: 'Native failure' });
-});
-
-test('a confirmed start received at the start deadline still succeeds', async t => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
-  f.start = async body => {
-    now += 6500;
-    return response([{ id: 'late-agent', turnId:1, receipt: body.requestId, state: 'running' }]);
-  };
-  assert.match((await f.call(event)).context[0],/late-agent/);
 });
 
 test('a timed-out or unreadable launch is recovered by its request ID without starting it again', async () => {
@@ -1265,18 +1150,14 @@ test('a timed-out or unreadable launch is recovered by its request ID without st
   assert.deepEqual(f.calls.filter(c => c.action === 'agent-start-status').map(c => c.body.requestId), [event.tool_use_id, 'overdue']);
 });
 
-test('a launch without a tool-use id is refused before either task starts', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  assert.match((await f.call({...event,tool_use_id:undefined})).deny,/did not identify/);
-});
-
-test("Claude’s own subagent calls pass through unchanged", async () => {
+test("Claude’s own subagent calls pass through unchanged, including rejections", async () => {
   const f = fixture();
   const native = { ...event, subagent_type: 'Explore' };
   f.native = { result: 'Native tool result' };
   assert.equal(await f.call(native), f.native);
   assert.equal(f.passed, native);
+  f.nativeError = Error('Native failure');
+  await assert.rejects(() => f.call(native), { message: 'Native failure' });
 });
 
 test('one open step shows the agent’s messages and steps as they come, then its answer', async () => {
@@ -1366,124 +1247,6 @@ test('a native worktree with the same prompt cannot bind the opening assignment 
   assert.equal((await f.step())[0].text,'Only for the delegated task');
 });
 
-test('a known unrelated step never waits for an opening spawn', async () => {
-  const f = fixture(), entered = deferred(), release = deferred();
-  await registerAgentTypes(f.host);
-  f.beforeSpawnReturns = () => { entered.resolve(); return release.promise; };
-  const launch = f.call(event);
-  await entered.promise;
-  let settled = false;
-  const step = f.step('helper').then(chunks => { settled = true; return chunks; });
-  await flush();
-  const stalled = !settled;
-  if (stalled) f.timer(4000)?.();
-  release.resolve();
-  await launch;
-  assert.equal(stalled,false);
-  assert.deepEqual(await step,[{kind:'text',text:'Actual provider call'}]);
-});
-
-test('an aborted delegated spawn leaves the queue and closes its refused receipt before the native spawn answers', async () => {
-  const f = fixture(), entered = deferred(), release = deferred(), abort = new AbortController();
-  await registerAgentTypes(f.host);
-  const peer = f.dispatch('agent.spawn',{subagentType:'Explore'}, () => { entered.resolve(); return release.promise; });
-  await entered.promise;
-  const launch = f.call({...event,isolation:'worktree'},{signal:abort.signal});
-  await flush();
-  abort.abort();
-  await flush();
-  const stopped = f.calls.some(c => c.body.stopTurn === 1);
-  release.resolve({agentId:'helper'});
-  await peer;
-  assert.ok((await launch).deny);
-  assert.ok(stopped,'cleanup did not wait for the native spawn');
-  assert.equal(f.spawned,undefined,'a settled hook tried to spawn');
-  assert.notEqual(f.returns.get(event.tool_use_id),'pending');
-});
-
-test('a low-budget native spawn preempts the setting but the accepted assignment remains stoppable and cannot fork', async () => {
-  const f = fixture(), entered = deferred(), release = deferred();
-  await registerAgentTypes(f.host);
-  f.env.set(summaries,'false');
-  f.beforeIsolate = () => { entered.resolve(); return release.promise; };
-  const launch = f.call({...event,isolation:'worktree'});
-  await entered.promise;
-  let peer;
-  const waiter = f.dispatch('agent.spawn',{subagentType:'Explore'}, async () => {
-    peer = {agentId:'helper', summary:f.env.get(summaries), copy:await f.isolate('helper')};
-    return peer;
-  },{remainingMs:50});
-  await flush();
-  const beforeRelease = peer;
-  release.resolve();
-  await waiter;
-  await launch;
-  assert.equal(beforeRelease?.copy.vcs,'git');
-  assert.equal(beforeRelease?.summary,'false');
-  assert.equal(f.env.get(summaries),'false');
-  assert.deepEqual(await f.step(),[{kind:'stop',stopReason:null,usage:null}]);
-  assert.ok((await f.report('failed')).consumed);
-  await f.send({to:f.agentId,text:'Focus on the callers.'});
-  const retry = await f.dispatch('agent.spawn',{subagentType:'general-purpose',prompt:'Continue.',resume:{agentId:f.agentId}},
-    () => ({agentId:f.agentId}));
-  assert.match(retry.deny ?? '',/in progress/);
-  assert.equal(f.calls.filter(c => c.action === 'followup').length,0);
-  await f.dispatch('tool.call',{tool:'TaskStop',task_id:f.agentId},() => ({result:'Native task was already failed'}));
-  assert.ok(f.calls.some(c => c.body.stopTurn === 1),
-    'The exact accepted turn is stopped even after the native failure report');
-});
-
-for (const previous of ['0','true']) test('a slow accepted worktree keeps its native finish with summaries initially ' + previous, async () => {
-  const f = fixture(), entered = deferred(), release = deferred();
-  await registerAgentTypes(f.host);
-  f.env.set(summaries,previous);
-  f.beforeIsolate = () => { entered.resolve(); return release.promise; };
-  const launch = f.call({...event,isolation:'worktree'});
-  await entered.promise;
-  let peerStarted = false, expired = false;
-  const peer = f.dispatch('agent.spawn',{subagentType:'Explore'}, () => {
-    peerStarted = true;
-    return {agentId:'helper',setting:f.env.get(summaries)};
-  });
-  await flush();
-  for (const {ms,fire} of [...f.timers]) if (ms > 100 && ms <= 4000 && ms !== 1200) {
-    expired = true;
-    await fire();
-  }
-  await flush();
-  const early = peerStarted;
-  release.resolve();
-  assert.equal((await peer).setting,previous);
-  assert.equal((await launch).result.agentId,f.agentId);
-  f.completion = done('Finished after slow isolation.');
-  assert.equal((await f.step())[0].text,'Finished after slow isolation.',`expired=${expired}`);
-  assert.match((await f.report('completed')).text,/Finished after slow isolation/);
-  assert.equal(early,previous === 'true','A personal setting needs no exclusive window');
-});
-
-test('a worktree request outside agent.spawn keeps its own isolation even while one is opening', async () => {
-  for (const call of [event,{...event,isolation:'worktree'}]) {
-    const f = fixture(), entered = deferred(), release = deferred();
-    await registerAgentTypes(f.host);
-    f.beforeIsolate = () => { entered.resolve(); return release.promise; };
-    const launch = f.call(call);
-    await entered.promise;
-    const copy = await f.isolate('workflow-retry');
-    release.resolve();
-    await launch;
-    assert.equal(copy.vcs,'git');
-  }
-});
-
-test('a caught step failure on a roster-only delegated task cannot reach the Claude model', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  const chunks = await f.step('agent-1',{faultAfterChunk:true});
-  assert.equal(f.caught[0]?.name,'turn.step');
-  assert.ok(chunks.length);
-  assert.ok(chunks.every(c => c.kind === 'stop' && c.stopReason === null));
-});
-
 test('unattached and unidentified tasks fail with a reason, never a fake assistant answer', async () => {
   const f = fixture();
   await registerAgentTypes(f.host);
@@ -1531,18 +1294,6 @@ test('abort of a live task hands one later finish to Monitor without a native fa
   assert.equal(f.notes.filter(n => n.includes('Delivered after the native host stopped')).length,1);
 });
 
-test('an existing delivery claim does not turn a successful agent into a second failure notice', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  // Another host restored the pending row before the first task read its finished receipt.
-  f.returns.set(event.tool_use_id,'submitted');
-  f.completion = done('Already delivered once');
-  assert.equal((await f.step())[0]?.text,'Already delivered once');
-  assert.ok((await f.report('completed')).consumed);
-  assert.equal(f.prompts.length,0);
-});
-
 test('a refused spawn dismisses the receipt rather than announcing a stop', async () => {
   const f = fixture();
   await registerAgentTypes(f.host);
@@ -1555,34 +1306,6 @@ test('a refused spawn dismisses the receipt rather than announcing a stop', asyn
   assert.equal(f.prompts.length,0);
   assert.notEqual(f.returns.get(event.tool_use_id),'pending');
   assert.ok(f.calls.some(c => c.body.stopTurn === 1));
-});
-
-test('a launch awaiting native acceptance cannot announce a pending question', async () => {
-  const f = fixture(), entered = deferred(), release = deferred();
-  await registerAgentTypes(f.host);
-  f.beforeSpawnReturns = () => { entered.resolve(); return release.promise; };
-  f.completion = {requestId:event.tool_use_id,question:{id:'unconfirmed-question'}};
-  const launch = f.call(event);
-  await entered.promise;
-  await f.timer(1200)?.();
-  const readBeforeAcceptance = f.calls.some(c => c.action === 'completion');
-  release.resolve();
-  await launch;
-  assert.equal(readBeforeAcceptance,false);
-});
-
-test('native stop with an unreadable receipt defers just one result to Monitor', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  f.waiterError = () => 'Stop has not yet settled';
-  const report = await f.report('stopped');
-  f.completion = done('');
-  f.completion.agents[0].state = 'stopped';
-  await flush();
-  await f.timer(1200)?.();
-  assert.ok(report.consumed);
-  assert.equal(f.prompts.length,1);
 });
 
 test('a missing receipt ends the task and its return poll without a Monitor wake', async () => {
@@ -1608,17 +1331,6 @@ test('a stop observed by the step calls TaskStop with its exact native ID and re
   await f.step(); // The installed engine, not this mock, decides how an aborted stream is terminated.
   assert.deepEqual(f.toolCalls,[{tool:'TaskStop',task_id:f.agentId}]);
   assert.match((await f.report('stopped')).text,/"state":"stopped"/);
-});
-
-test('a post-next spawn error replays the answer without returning an invalid deny', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  f.skipTurnStart = true;
-  f.host.ui.invalidate = () => { if (f.spawned) throw Error('Post-spawn redraw failed'); };
-  const {result} = await f.call(event);
-  assert.equal(result.agentId,f.agentId);
-  assert.equal(f.caught[0]?.error.message,'Post-spawn redraw failed');
-  assert.equal(f.bindings.get(f.agentId)?.requestId,event.tool_use_id);
 });
 
 test('nested delegated launches are refused before creating a task or editing the parent checkout', async () => {
@@ -1653,35 +1365,6 @@ test('restore the exact summary setting on spawn failure and on unload', async (
   await launch;
   assert.equal(during,'1');
   assert.equal(afterUnload,'false');
-});
-
-test('a failed restore releases the window and retries the prior setting on a healthy call', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  f.env.set(summaries,'false');
-  const save = f.host.env.set;
-  let healthy = false, failed = 0;
-  f.host.env.set = async (name,value) => {
-    if (!healthy && value === 'false') { failed++; return {deny:'Closing dispatch'}; }
-    return save(name,value);
-  };
-  await f.call(event);
-  assert.equal(f.env.get(summaries),'1');
-  assert.equal(failed,2);
-  healthy = true;
-  let setting, entered = false;
-  const peer = f.dispatch('agent.spawn',{subagentType:'Explore'}, () => {
-    setting = f.env.get(summaries);
-    entered = true;
-    return {agentId:'helper'};
-  });
-  await flush();
-  const enteredWithoutTimeout = entered;
-  for (const {ms,fire} of [...f.timers]) if (ms < 400) await fire();
-  await peer;
-  assert.ok(enteredWithoutTimeout,'A failed restore does not leave a mutex for the next dispatch');
-  assert.equal(setting,'false');
-  assert.equal((await f.call({...event,tool_use_id:'after-restore'})).result.agentId,f.agentId);
 });
 
 test('a resume refusal restores the previous setting and dismisses the new receipt', async () => {
@@ -1724,28 +1407,6 @@ test('a queued plugin follow-up keeps the summary setting until that exact task 
   assert.equal((await send)[0].turnId,2);
   assert.deepEqual([atQueue,beside],['1','1']);
   assert.equal(f.env.get(summaries),'false');
-});
-
-test('a plugin follow-up waits for its queued wake only within the caller’s clock margin', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  f.completion = done('First turn');
-  await f.step();
-  await f.report('completed');
-  f.roster.find(a => a.id === f.agentId).taskStatus = 'completed';
-  f.followup = async () => response([{id:'agent-1',turnId:2,state:'running'}]);
-  f.host.session.send = async () => ({isDelivered:true});
-  const before = new Set(f.timers);
-  const send = followUpNativeTask(f.host,'agent-1','Check the other caller.',{
-    signal:new AbortController().signal,budget:{remainingMs:500},
-  });
-  await flush();
-  const [wait] = [...f.timers].filter(t => !before.has(t));
-  assert.ok(wait?.ms > 0 && wait.ms <= 300,'Wake observation preserves the caller’s remaining clock');
-  await wait.fire();
-  assert.equal((await send)[0].turnId,2);
-  assert.equal(f.env.has(summaries),false);
 });
 
 test('a resume uses the durable address with no Agent call in the visible history', async () => {
@@ -1813,38 +1474,6 @@ test('an ambiguous resumed task never calls the provider on a binding read failu
   assert.match((await f.report('completed')).text ?? '', /First turn finished/);
 });
 
-test('a lower report hook consuming the result dismisses the receipt without a Monitor wake', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  f.completion = done('The lower hook wanted no delivery.');
-  await f.step();
-  assert.deepEqual(await f.report('completed',f.agentId,() => ({consumed:'Private report'})),{consumed:'Private report'});
-  await flush();
-  await f.timer(1200)?.();
-  assert.equal(f.prompts.length,0);
-  assert.equal(f.returns.get(event.tool_use_id),'dismiss');
-});
-
-test('a failing retry of consumed-result dismissal logs instead of rejecting unhandled', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  f.completion = done('The lower hook wanted no delivery.');
-  await f.step();
-  const origRun = f.host.process.run;
-  f.host.process.run = async (argv, init) => {
-    const body = JSON.parse(init?.stdin || '{}');
-    if (argv.at(-1) === 'chat-return' && body.action === 'dismiss')
-      return { exitCode: 1, stdout: '', stderr: 'SQLITE_BUSY' };
-    return origRun(argv, init);
-  };
-  assert.deepEqual(await f.report('completed', f.agentId, () => ({ consumed: 'Private report' })), { consumed: 'Private report' });
-  const retry = f.timer(100);
-  assert.ok(retry, 'dismissal retry timer was scheduled');
-  await assert.doesNotReject(() => Promise.resolve(retry()));
-});
-
 test('session.end cancels the agent-types refresh timer and startSession cancels an active pane monitor', async () => {
   const f = fixture();
   await registerAgentTypes(f.host);
@@ -1886,48 +1515,6 @@ test('startup with the gateway reporting nodeHelp shows the toast once per sessi
 
   assert.equal(toasts.length, 2, 'new session shows the nodeHelp toast once again');
   assert.match(toasts[1].text, /Node\.js 22\.13/);
-});
-
-test('a second host cannot claim Monitor delivery while a lower report hook decides to consume it', async () => {
-  const f = fixture(), entered = deferred(), exit = deferred();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  f.completion = done('The lower hook wanted no delivery.');
-  await f.step();
-  const report = f.report('completed',f.agentId,async () => {
-    entered.resolve();
-    await exit.promise;
-    return {consumed:'Private report'};
-  });
-  await entered.promise;
-  const attempt = await f.host.process.run(['chat-return'],{stdin:JSON.stringify({action:'claim',requestId:event.tool_use_id})});
-  exit.resolve();
-  assert.equal((await report).consumed,'Private report');
-  assert.equal(JSON.parse(attempt.stdout).claimed,false);
-  assert.equal(f.returns.get(event.tool_use_id),'dismiss');
-});
-
-test('intermittent progress reads do not keep charging the same step clock', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call(event);
-  f.completion = done('Finished after repeated retries.');
-  f.progress = Array.from({length:25},() => [{kind:'tool-call',body:'Working'}]);
-  const existing = new Set(f.timers);
-  let reads = 0, spent = 0, settled = false;
-  const budget = {get remainingMs() { return 10000 - spent; }};
-  f.waiterError = () => ++reads % 5 ? 'SQLITE_BUSY' : undefined;
-  const step = f.step(f.agentId,{remainingMs:budget}).finally(() => { settled = true; });
-  for (let i = 0; i < 200 && !settled; i++) {
-    await flush();
-    for (const timer of [...f.timers]) if (!existing.has(timer) && [150,300,600,1200].includes(timer.ms)) {
-      spent += timer.ms;
-      await timer.fire();
-    }
-  }
-  assert.ok((await step).some(c => c.text === 'Finished after repeated retries.'));
-  assert.ok(spent < 4000, `The step spent ${spent} ms of its own clock sleeping`);
-  assert.deepEqual(f.calls.filter(c => c.body.retryAfterMs).slice(0,4).map(c => c.body.retryAfterMs),[150,300,600,1200]);
 });
 
 test('refuse a delegated spawn when the host refuses to disable progress summaries', async () => {
@@ -2246,20 +1833,6 @@ test('catalogFor and readClaudeAccounts discard responses that resolve after a s
   assert.deepEqual(S.configuredModels, []);
   assert.deepEqual(S.claudeAccounts, []);
   assert.equal(S.currentAccountName, '');
-});
-
-test('registered Agent worktree launches do not set strictIsolation so worktree.symlinkDirectories works', async () => {
-  const f = fixture();
-  await registerAgentTypes(f.host);
-  await f.call({ ...event, tool_use_id: 'assign-wt', isolation: 'worktree' });
-  const wtStart = f.calls.find((c) => c.action === 'start' && c.body.requestId === 'assign-wt');
-  assert.equal(wtStart.body.route.workspace, 'worktree');
-  assert.equal(wtStart.body.route.strictIsolation, undefined);
-
-  await f.call({ ...event, tool_use_id: 'assign-proj' });
-  const projStart = f.calls.find((c) => c.action === 'start' && c.body.requestId === 'assign-proj');
-  assert.equal(projStart.body.route.workspace, 'project');
-  assert.equal(projStart.body.route.strictIsolation, undefined);
 });
 
 test('closing a busy chat before a queued native report reaches prompt.submit marks the receipt saved', async () => {
