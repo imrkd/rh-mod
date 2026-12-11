@@ -17,12 +17,13 @@ export const deferred = () => {
 // Spawn a JSON-RPC harness process (Codex app-server or ACP), wire its stdio
 // framing, stderr capture, exit/close handling and abort cancellation, and
 // expose a clean teardown sequence.
-export async function openHarnessSession({ adapter, argv, args, root, bare, events, signal, onAbort }) {
+export async function openHarnessSession({ adapter, argv, args, env, root, bare, events, signal, onAbort }) {
   // A harness may name a file by the project's real path when the agent was started through a link.
   const roots = [root, await beforePrompt(argv[0], 'workspace path resolution',
     () => realpath(root).catch(() => root), signal)];
   const child = spawnHarness(adapter.toLowerCase(), argv[0], args, {
     cwd: root,
+    env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let endTimer, exitInfo, stderr = '', closed = false;

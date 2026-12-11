@@ -9,7 +9,7 @@ import { jsonPrefix, lineFrames, spawnHarness, stopChild } from './wire.mjs';
 import { UnknownOutcome } from './turn-lifecycle.mjs';
 import { lostResult, recordOversized } from './oversized-output.mjs';
 import { retainedText } from './text-preview.mjs';
-import { openAntigravityApprovalHook } from './antigravity-approval-hook.mjs';
+import { antigravityDeniedToolReason, openAntigravityApprovalHook } from './antigravity-approval-hook.mjs';
 import { antigravitySteering } from './antigravity-steering.mjs';
 import { canVerifyAntigravityWorkspaceTrust, antigravityProjectSettings } from './native-workspace.mjs';
 import { beforePrompt, HarnessSetupTimeout, nativeStartupMs } from './harness-deadline.mjs';
@@ -358,14 +358,16 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
     }
     if ((outcome && (outcome.code || outcome.sig)) || result?.status !== 'SUCCESS')
       throw Error(result?.error || stderr.trim().slice(-600) || 'Antigravity ended without a final answer.');
-    const skipped = Array.isArray(result.denied_actions) ? result.denied_actions : [];
+    const deniedActions = Array.isArray(result.denied_actions)
+      ? result.denied_actions.filter(s => !antigravityDeniedToolReason(s?.action || s?.tool_name))
+      : [];
     const asks = [];
     // Private headless `agy` CLI coupling: relies on this stderr phrase to detect actions skipped solely because headless mode cannot prompt.
     const needsPrompt = /permission that headless mode cannot prompt for/i.test(stderr);
     // The final summary names tools, not targets. Only retry calls that also match
     // the hook and the native ERROR step. Refuse a partial/ambiguous batch.
-    if (needsPrompt && errors.size > 0 && errors.size === skipped.length) {
-      const names = skipped.map(s => s.action);
+    if (needsPrompt && errors.size > 0 && errors.size === deniedActions.length) {
+      const names = deniedActions.map(s => s.action);
       for (const [step, {action}] of errors) {
         const seen = state.seen.get(step);
         const index = names.indexOf(action?.name);
@@ -379,7 +381,7 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
     }
     // A resumed CLI's result includes all preceding turns in this conversation.
     const usage = thread ? [...modelUsage.values()] : [readUsage(result)];
-    return {result, errors, needsPrompt, usage, asks:asks.length === skipped.length ? asks : []};
+    return {result, errors, needsPrompt, deniedActions, usage, asks:asks.length === deniedActions.length ? asks : []};
   } finally {
     state.closed = true;
     settleActiveWaiters(state);
@@ -441,9 +443,9 @@ export async function runAntigravity(route, request, events, signal) {
     return decision;
   };
   const steering = antigravitySteering(events);
-  const hook = events.permission || events.steering ? await beforePrompt('Antigravity', 'approval hook setup',
+  const hook = await beforePrompt('Antigravity', 'approval hook setup',
     stop => openAntigravityApprovalHook(cwd, events.permission && onTool, stop, events.steering && steering.invocation,
-      (bytes, reason) => recordOversized(events, bytes, 'native hook', reason)), signal) : null;
+      (bytes, reason) => recordOversized(events, bytes, 'native hook', reason)), signal);
   if (hook) args.push('--add-dir', hook.directory);
   const nativeEvents = {...events, thread(id, ...details) {
     steering.bind(id, Boolean(hook));
@@ -454,7 +456,7 @@ export async function runAntigravity(route, request, events, signal) {
       state = createTurnState();
       const turn = await nativeTurn({args, cwd, model, thread, message, events:nativeEvents, signal, state, priorUsage:usage || zeroUsage});
       steering.close();
-      const {result, errors, needsPrompt, asks} = turn;
+      const {result, errors, needsPrompt, deniedActions, asks} = turn;
       const nextUsage = sumUsage(usage || zeroUsage, turn.usage);
       if (nextUsage) {
         usage = nextUsage;
@@ -463,7 +465,7 @@ export async function runAntigravity(route, request, events, signal) {
       if (state.declined) throw Error('Permission denied for ' + state.declined + '.');
       const reply = result.response?.trim();
       if (retry.length) throw Error('Antigravity did not retry the exact approved action. Check the assignment before continuing.');
-      if (!needsPrompt && !errors.size && !result.denied_actions?.length) {
+      if (!needsPrompt && !errors.size && !deniedActions.length) {
         if (!reply) throw Error('Antigravity ended without a final answer.');
         return {reply:result.response, usage};
       }
@@ -475,8 +477,7 @@ export async function runAntigravity(route, request, events, signal) {
           events.record?.('permission-denied', String(step), masked);
           return masked;
         });
-        const remaining = Array.isArray(result.denied_actions)
-          ? result.denied_actions.map(s => s?.action).filter(Boolean) : [];
+        const remaining = deniedActions.map(s => s?.action).filter(Boolean);
         for (const {action} of errors.values()) {
           const i = remaining.indexOf(action?.name);
           if (i >= 0) remaining.splice(i, 1);

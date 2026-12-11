@@ -7,6 +7,7 @@ import test from 'node:test';
 import { runClaude } from '../plugins/rh/gateway/claude-agent.mjs';
 import { runAntigravity } from '../plugins/rh/gateway/antigravity-agent.mjs';
 import { runHarness } from '../plugins/rh/gateway/harnesses.mjs';
+import { withCodexAppServer } from '../plugins/rh/gateway/codex-app-server.mjs';
 import { steerOpenCode } from '../plugins/rh/gateway/opencode-steering.mjs';
 import { listModels } from '../plugins/rh/gateway/model-list.mjs';
 import { UnknownOutcome } from '../plugins/rh/gateway/turn-lifecycle.mjs';
@@ -899,8 +900,11 @@ test('runClaude disables background tasks, cron and Monitor on headless turns', 
   const seen = JSON.parse(await readFile(seenFile, 'utf8'));
   assert.equal(seen.disableBg, '1');
   assert.equal(seen.disableCron, '1');
-  assert.ok(seen.disallowedTools?.split(',').includes('mcp__rh__*'), 'expected mcp__rh__* disallowed: ' + seen.disallowedTools);
-  assert.ok(seen.disallowedTools?.split(',').includes('Monitor'), 'expected Monitor disallowed: ' + seen.disallowedTools);
+  const disallowed = seen.disallowedTools?.split(',') || [];
+  for (const tool of ['mcp__rh__*', 'Monitor', 'Agent', 'Task', 'TeamCreate', 'TeamDelete', 'SendMessage'])
+    assert.ok(disallowed.includes(tool), 'expected ' + tool + ' disallowed: ' + seen.disallowedTools);
+  for (const kept of ['TaskCreate', 'TaskUpdate', 'TaskList'])
+    assert.ok(!disallowed.includes(kept), 'expected ' + kept + ' kept: ' + seen.disallowedTools);
 });
 
 test('runClaude and runAntigravity terminate background grandchildren in the harness process group after a turn ends', async (t) => {
@@ -1393,4 +1397,211 @@ test('Codex remembers fileChange paths from item/started for approval and drops 
   assert.equal(descriptions.length, 2);
   assert.match(descriptions[0], /add \/proj\/alpha\.txt/);
   assert.equal(descriptions[1].includes('/proj/alpha.txt'), false, 'expected fileChange entry to be dropped on item/completed: ' + descriptions[1]);
+});
+
+test('Codex agent runs pass no-nesting flags while read-only withCodexAppServer stays unchanged', async (t) => {
+  const { dir, root, writeBin } = await isolatedEnv(t);
+  const seenFile = join(dir, 'codex-argv.jsonl');
+  await writeBin('codex', `
+    import { createInterface } from 'node:readline';
+    import { appendFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(seenFile)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+    const send = (m) => console.log(JSON.stringify(m));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') send({ id: msg.id, result: {} });
+      else if (msg.method === 'config/read') send({ id: msg.id, result: { config: {} } });
+      else if (msg.method === 'model/list') send({ id: msg.id, result: { data: [{ id: 'test', displayName: 'Test', supportedReasoningEfforts: [] }] } });
+      else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: 'th-1' }, model: 'test', modelProvider: 'openai' } });
+      else if (msg.method === 'turn/start') {
+        send({ id: msg.id, result: { turn: { id: 't-1' } } });
+        send({ method: 'turn/started', params: { threadId: 'th-1', turnId: 't-1' } });
+        send({ method: 'item/completed', params: { threadId: 'th-1', turnId: 't-1', item: { id: 'm-1', type: 'agentMessage', phase: 'final_answer', text: 'Codex direct' } } });
+        send({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't-1', status: 'completed' } } });
+      }
+    }
+  `);
+  const out = await runHarness({ adapter: 'Codex', model: 'test' }, { root, projectRoot: root, message: 'work' }, stubEvents(), new AbortController().signal);
+  assert.equal(out.reply, 'Codex direct');
+  await withCodexAppServer((conn) => conn.request('model/list', {}));
+  const [agentArgv, probeArgv] = (await readFile(seenFile, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(agentArgv, [
+    'app-server', '--listen', 'stdio://',
+    '-c', 'agents.enabled=false',
+    '--disable', 'multi_agent',
+    '--disable', 'multi_agent_v2',
+  ]);
+  assert.deepEqual(probeArgv, ['app-server', '--listen', 'stdio://']);
+});
+
+test('OpenCode sets OPENCODE_CONFIG_CONTENT to deny subagents, merging valid JSON and replacing invalid JSON', async (t) => {
+  const { dir, root, writeBin } = await isolatedEnv(t);
+  const savedConfig = process.env.OPENCODE_CONFIG_CONTENT;
+  t.after(() => {
+    if (savedConfig === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
+    else process.env.OPENCODE_CONFIG_CONTENT = savedConfig;
+  });
+  const seenFile = join(dir, 'opencode-env.jsonl');
+  await writeBin('opencode', `
+    import { createInterface } from 'node:readline';
+    import { appendFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(seenFile)}, JSON.stringify(process.env.OPENCODE_CONFIG_CONTENT ?? null) + '\\n');
+    const send = (m) => console.log(JSON.stringify({ jsonrpc: '2.0', ...m }));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') send({ id: msg.id, result: { protocolVersion: 1 } });
+      else if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: 's1' } });
+      else if (msg.method === 'session/prompt') {
+        send({ method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OpenCode direct' } } } });
+        send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+    }
+  `);
+  const denyPerm = { action: 'subagent', resource: '*', effect: 'deny' };
+  const denyPolicy = { action: 'tool.use', resource: 'subagent:*', effect: 'deny' };
+
+  delete process.env.OPENCODE_CONFIG_CONTENT;
+  await runHarness({ adapter: 'OpenCode', model: '' }, { root, projectRoot: root, message: 'work' }, stubEvents(), new AbortController().signal);
+
+  process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+    model: 'openai/gpt-5',
+    permissions: [{ action: 'read', resource: '*', effect: 'allow' }],
+    policies: [{ action: 'mcp.use', resource: 'other', effect: 'deny' }],
+  });
+  await runHarness({ adapter: 'OpenCode', model: '' }, { root, projectRoot: root, message: 'work' }, stubEvents(), new AbortController().signal);
+
+  process.env.OPENCODE_CONFIG_CONTENT = '{not valid json';
+  await runHarness({ adapter: 'OpenCode', model: '' }, { root, projectRoot: root, message: 'work' }, stubEvents(), new AbortController().signal);
+
+  const [fresh, merged, overwritten] = (await readFile(seenFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(JSON.parse(line)));
+  assert.deepEqual(fresh, { permissions: [denyPerm], policies: [denyPolicy] });
+  assert.deepEqual(merged, {
+    model: 'openai/gpt-5',
+    permissions: [{ action: 'read', resource: '*', effect: 'allow' }, denyPerm],
+    policies: [{ action: 'mcp.use', resource: 'other', effect: 'deny' }, denyPolicy],
+  });
+  assert.deepEqual(overwritten, { permissions: [denyPerm], policies: [denyPolicy] });
+});
+
+test('runAntigravity mounts PreToolUse hook even without permission/steering and ignores hook-denied actions in denied_actions', async (t) => {
+  const { dir, root, writeBin } = await isolatedEnv(t);
+  const decisionsFile = join(dir, 'agy-hook-policy.json');
+  await writeBin('agy', `
+    import { createInterface } from 'node:readline';
+    import { spawn } from 'node:child_process';
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const addDirIdx = process.argv.indexOf('--add-dir');
+    const hookDir = addDirIdx >= 0 ? process.argv[addDirIdx + 1] : null;
+    if (!hookDir) throw Error('Expected --add-dir hook workspace');
+    const hooks = JSON.parse(readFileSync(join(hookDir, '.agents', 'hooks.json'), 'utf8'));
+    const command = Object.values(hooks)[0].PreToolUse[0].hooks[0].command;
+    const runHook = (payload) => new Promise((ok, fail) => {
+      const child = spawn(command, { shell: true, cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('error', fail);
+      child.on('close', (code) => code === 0 ? ok(JSON.parse(out)) : fail(Error('hook exited ' + code)));
+      child.stdin.end(JSON.stringify(payload));
+    });
+    const conv = 'conv-no-nest';
+    for await (const line of createInterface({ input: process.stdin })) {
+      JSON.parse(line);
+      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'default' } }));
+      const base = { hookEventName: 'PreToolUse', cwd: process.cwd(), workspacePaths: [process.cwd(), hookDir], conversationId: conv, stepIdx: 1 };
+      const timerRes = await runHook({ ...base, toolCall: { id: 'c1', name: 'schedule', args: { DurationSeconds: 10 } } });
+      const subagentRes = await runHook({ ...base, toolCall: { id: 'c2', name: 'invoke_subagent', args: { Prompt: 'hi' } } });
+      const readRes = await runHook({ ...base, toolCall: { id: 'c3', name: 'read_file', args: { Path: 'a.txt' } } });
+      writeFileSync(${JSON.stringify(decisionsFile)}, JSON.stringify({ timerRes, subagentRes, readRes }));
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: conv, step_type: 'tool', step_index: 1, state: 'ERROR', tool_name: 'schedule',
+          tool_info: { name: 'schedule', parameters: { DurationSeconds: 10 }, error: { message: 'Tool call denied by pre-tool hook: ' + timerRes.reason } },
+        },
+      }));
+      console.log(JSON.stringify({
+        event: 'result',
+        result: {
+          conversation_id: conv, status: 'SUCCESS', response: 'Done directly',
+          denied_actions: [{ action: 'schedule', display_name: 'Schedule' }, { action: 'invoke_subagent', display_name: 'Subagent' }],
+        },
+      }));
+      process.exit(0);
+    }
+  `);
+  const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, stubEvents(), new AbortController().signal);
+  assert.equal(out.reply, 'Done directly');
+  const recorded = JSON.parse(await readFile(decisionsFile, 'utf8'));
+  assert.deepEqual(recorded.timerRes, {
+    decision: 'deny',
+    reason: "Timers are turned off in this run. Don't wait; continue the work directly or return your answer.",
+  });
+  assert.deepEqual(recorded.subagentRes, {
+    decision: 'deny',
+    reason: 'Subagents are turned off in this run. Do the work directly in this turn.',
+  });
+  assert.deepEqual(recorded.readRes, { decision: 'allow' });
+});
+
+test('Antigravity editor mode mounts PreToolUse hook without steering and does not set OPENCODE_CONFIG_CONTENT', async (t) => {
+  const { dir, root, writeBin } = await isolatedEnv(t);
+  const savedConfig = process.env.OPENCODE_CONFIG_CONTENT;
+  delete process.env.OPENCODE_CONFIG_CONTENT;
+  t.after(() => {
+    if (savedConfig === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
+    else process.env.OPENCODE_CONFIG_CONTENT = savedConfig;
+  });
+  const profile = join(dir, '.gemini/antigravity-cli');
+  const projects = join(dir, '.gemini/config/projects');
+  await Promise.all([mkdir(profile, { recursive: true }), mkdir(projects, { recursive: true })]);
+  await writeFile(join(profile, 'settings.json'), JSON.stringify({ modelProvider: 'gemini', agentMode: 'default' }));
+  await writeFile(join(projects, 'default-cli-project.json'), JSON.stringify({ id: 'default-cli-project' }));
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(profile, 'conversation_summaries.db'));
+  try {
+    db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT, project_id TEXT, app_data_dir TEXT)');
+    db.prepare('INSERT INTO conversation_summaries VALUES(?,?,?)').run('ed-1', 'default-cli-project', 'antigravity-cli');
+  } finally { db.close(); }
+  const seenFile = join(dir, 'agy-acp-seen.json');
+  await writeBin('agy', `
+    import { createInterface } from 'node:readline';
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const addDirIdx = process.argv.indexOf('--add-dir');
+    const hookDir = addDirIdx >= 0 ? process.argv[addDirIdx + 1] : null;
+    const hooks = hookDir ? JSON.parse(readFileSync(join(hookDir, '.agents', 'hooks.json'), 'utf8')) : null;
+    writeFileSync(${JSON.stringify(seenFile)}, JSON.stringify({
+      argv: process.argv.slice(2),
+      hasPreToolUse: Boolean(hooks && Object.values(hooks)[0]?.PreToolUse?.[0]?.hooks?.[0]?.command),
+      opencodeConfig: process.env.OPENCODE_CONFIG_CONTENT ?? null,
+    }));
+    const send = (m) => console.log(JSON.stringify({ jsonrpc: '2.0', ...m }));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') send({ id: msg.id, result: {
+        protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.25' },
+        agentCapabilities: { sessionCapabilities: { close: {}, resume: {} } },
+      } });
+      else if (msg.method === 'session/new' || msg.method === 'session/resume') send({ id: msg.id, result: {
+        sessionId: 'ed-1', modes: { currentModeId: 'default' },
+        configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] }],
+      } });
+      else if (msg.method === 'session/close') send({ id: msg.id, result: {} });
+      else if (msg.method === 'session/prompt') {
+        send({ method: 'session/update', params: { sessionId: 'ed-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Editor direct' } } } });
+        send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+    }
+  `);
+  const out = await runHarness(
+    { adapter: 'agy', model: 'gemini-4-neon' },
+    { root, projectRoot: root, message: 'work' },
+    stubEvents(),
+    new AbortController().signal,
+  );
+  assert.equal(out.reply, 'Editor direct');
+  const seen = JSON.parse(await readFile(seenFile, 'utf8'));
+  assert.equal(seen.hasPreToolUse, true);
+  assert.equal(seen.opencodeConfig, null);
 });

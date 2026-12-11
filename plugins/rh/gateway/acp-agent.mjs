@@ -17,6 +17,24 @@ import { CLIENT_CAPABILITIES, DEFAULT_MAX_LINE_BYTES, OversizedReply } from './w
 
 export class OpenCodeInitializationClosed extends Error {}
 
+const opencodeNoNestingPermission = { action: 'subagent', resource: '*', effect: 'deny' };
+const opencodeNoNestingPolicy = { action: 'tool.use', resource: 'subagent:*', effect: 'deny' };
+
+function opencodeConfigContent(raw) {
+  let config = {};
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed;
+    } catch { /* Replace unparseable OPENCODE_CONFIG_CONTENT with our no-nesting config. */ }
+  }
+  return JSON.stringify({
+    ...config,
+    permissions: [...(Array.isArray(config.permissions) ? config.permissions : []), opencodeNoNestingPermission],
+    policies: [...(Array.isArray(config.policies) ? config.policies : []), opencodeNoNestingPolicy],
+  });
+}
+
 export async function runAcpSession(route, request, events, signal, editorSettings, editorSteering) {
   signal.throwIfAborted();
   const argv = builtins[route.adapter];
@@ -29,6 +47,9 @@ export async function runAcpSession(route, request, events, signal, editorSettin
   }
   const args = editorSettings ? [...argv.slice(1), '--process-per-session'] : argv.slice(1);
   if (editorSteering?.hook) args.push('--add-dir', editorSteering.hook.directory);
+  const env = route.adapter === 'OpenCode'
+    ? { OPENCODE_CONFIG_CONTENT: opencodeConfigContent(process.env.OPENCODE_CONFIG_CONTENT) }
+    : undefined;
 
   let session = '',
     active = false,
@@ -39,6 +60,7 @@ export async function runAcpSession(route, request, events, signal, editorSettin
     adapter: route.adapter,
     argv,
     args,
+    env,
     root: request.root,
     bare: false,
     events,

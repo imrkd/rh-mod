@@ -28,8 +28,8 @@ async function runRoute(route, request, events, signal) {
         () => antigravityEditorSettings(request.thread, request.projectRoot || request.root), signal);
     if (settings) {
       const steering = antigravitySteering(events);
-      const hook = events.steering && await beforePrompt('Antigravity', 'approval hook setup',
-        (stop) => openAntigravityApprovalHook(request.root, null, stop, steering.invocation,
+      const hook = await beforePrompt('Antigravity', 'approval hook setup',
+        (stop) => openAntigravityApprovalHook(request.root, null, stop, events.steering && steering.invocation,
           (bytes, reason) => recordOversized(events, bytes, 'invocation hook', reason)), signal);
       try { return await runAcpSession(route, request, events, signal, settings, { hook, steering }); }
       catch (error) {

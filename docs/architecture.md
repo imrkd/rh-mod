@@ -40,7 +40,7 @@ rh-mod runs inside Claude Code and launches local harness processes when work is
 
 In-memory hook display state lives in [shared display state](../plugins/rh/hooks/state.js) with single-module ownership for every field; operational state (timers, request counters, in-flight loads, dialog sets and task maps) lives in its owning module and resets on both `session.start` and `session.end` through [session lifecycle hooks](../plugins/rh/hooks/session-hooks.js).
 
-A permission decision answers a request the native harness is already offering. Standing grants are scoped to the project, harness and profile. Codex questions carry their options back to the assigning chat, where Claude can answer from the assignment or ask the person.
+A permission decision answers a request the native harness is already offering. Standing grants are scoped to the project, harness and profile. Codex questions carry their options back to the assigning chat, where Claude can answer from the assignment or ask the person. Delegated agents work directly without starting their own subagents, and Antigravity also disables timer tools.
 
 ## What the pane reads
 

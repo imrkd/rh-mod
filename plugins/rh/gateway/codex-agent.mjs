@@ -35,7 +35,12 @@ export async function runCodexSession(route, request, events, signal) {
   const transport = await openHarnessSession({
     adapter: 'Codex',
     argv,
-    args: argv.slice(1),
+    args: [
+      ...argv.slice(1),
+      '-c', 'agents.enabled=false',
+      '--disable', 'multi_agent',
+      '--disable', 'multi_agent_v2',
+    ],
     root: request.root,
     bare: true,
     events,

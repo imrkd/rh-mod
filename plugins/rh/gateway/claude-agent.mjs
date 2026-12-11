@@ -91,7 +91,7 @@ export async function runClaude(route, request, events, signal, dir) {
     '--settings',
     JSON.stringify(launchSettings),
     '--disallowedTools',
-    'mcp__rh__*,Monitor',
+    'mcp__rh__*,Monitor,Agent,Task,TeamCreate,TeamDelete,SendMessage',
   ];
   if (route.model) args.push('--model', route.model);
   if (route.effort) args.push('--effort', route.effort);

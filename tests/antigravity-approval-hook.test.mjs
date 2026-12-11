@@ -84,6 +84,45 @@ test('pass-through delegates an ordinary action to native policy', async t => {
   assert.equal(await f.invoke(f.event), 'allow');
 });
 
+test('PreToolUse denies timer and subagent tools locally with reasons while forwarding other tools', async t => {
+  const calls = [];
+  const f = await fixture(t, async call => { calls.push(call); return 'auto_approve'; });
+  assert.equal(f.hooks.PreToolUse.length, 1);
+  const timerReason = "Timers are turned off in this run. Don't wait; continue the work directly or return your answer.";
+  const subagentReason = 'Subagents are turned off in this run. Do the work directly in this turn.';
+  for (const name of ['schedule', 'wait', 'wait_5_seconds']) {
+    const res = await f.invokePacket({ ...f.event, toolCall: { id: 'id-' + name, name, args: {} } });
+    assert.deepEqual(res.output, { decision: 'deny', reason: timerReason });
+    assert.doesNotMatch(res.output.reason, /permission denied|permission check failed/i);
+  }
+  for (const name of [
+    'invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message',
+    'browser_subagent', 'run_workflow', 'swarm', 'swarm_wait', 'swarm_post_message',
+  ]) {
+    const res = await f.invokePacket({ ...f.event, toolCall: { id: 'id-' + name, name, args: {} } });
+    assert.deepEqual(res.output, { decision: 'deny', reason: subagentReason });
+    assert.doesNotMatch(res.output.reason, /permission denied|permission check failed/i);
+  }
+  assert.deepEqual(calls, [], 'denied timer/subagent tools must not invoke onTool or wait on HTTP');
+  assert.equal(await f.invoke(f.event), 'auto_approve');
+  assert.equal(calls.length, 1);
+
+  // Policy-only mode (no onTool, e.g. agy acp editor mode) still mounts PreToolUse and allows other tools.
+  const policyOnly = await fixture(t, null);
+  assert.equal(policyOnly.hooks.PreToolUse.length, 1);
+  await assert.rejects(stat(join(dirname(policyOnly.directory), 'channel.json')), { code: 'ENOENT' });
+  assert.deepEqual((await policyOnly.invokePacket({ ...policyOnly.event, toolCall: { id: 't1', name: 'schedule', args: {} } })).output, {
+    decision: 'deny', reason: timerReason,
+  });
+  assert.deepEqual((await policyOnly.invokePacket({ ...policyOnly.event, toolCall: { id: 's1', name: 'invoke_subagent', args: {} } })).output, {
+    decision: 'deny', reason: subagentReason,
+  });
+  assert.deepEqual((await policyOnly.invokePacket({
+    ...policyOnly.event,
+    toolCall: { id: 'w1', name: 'write_file', args: { Path: '/tmp/a', Content: 'x'.repeat(2 * 1024 * 1024) } },
+  })).output, { decision: 'allow' });
+});
+
 test('large irrelevant hook output does not hide a later invocation or alter permission evidence', async t => {
   const seen = [], skipped = [];
   const f = await fixture(t, call => { seen.push(call); return 'auto_approve'; },
