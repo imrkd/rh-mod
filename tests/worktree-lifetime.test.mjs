@@ -439,3 +439,19 @@ test('a worktree agent that renames its starting subfolder finishes done with it
   assert.equal(resumes.length, 1);
   assert.equal(resumes[0].params.cwd, open.tree);
 });
+
+test('a worktree agent whose folder is not committed starts at the worktree top and says so', async (t) => {
+  const project = await gatewayProject(t);
+  await project.write('fresh/notes.txt', 'not committed\n');
+  const open = await project.startOpen('Work in the new folder', {
+    directory: join(project.root, 'fresh'),
+    route: { harness: 'Codex', model: 'test', workspace: 'worktree' },
+  });
+  await writeFile(join(open.tree, 'made.txt'), 'edit\n');
+  const done = await project.finish(open);
+  assert.equal(done.state, 'done', done.error);
+  const starts = (await project.events()).filter((e) => e.method === 'thread/start');
+  assert.equal(starts.at(-1).params.cwd, open.tree);
+  assert.match((await prompts(project)).at(-1), /The folder fresh is not in this worktree/);
+  assert.equal(done.work.startedAtWorktreeRoot, 'fresh', JSON.stringify(done.work));
+});

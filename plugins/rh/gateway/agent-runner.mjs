@@ -1,3 +1,4 @@
+import { relative } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { parseJson as json, transaction } from './database.mjs';
 import {
@@ -52,6 +53,8 @@ const now = () => Date.now();
 
 // What an agent is told on its first turn in a worktree. Git shares more with the developer's
 // repository than the files suggest.
+const missingFolderNote = folder => 'The folder ' + folder + ' is not in this worktree, because it is not committed on the branch ' +
+  'the worktree started from. You are starting at the top of the worktree, and the files from that folder are not here.';
 const linkedWorktreeNote = 'You are working in a linked Git worktree on your own branch of the developer’s repository. The files in it are yours to change. ' +
   'Stashes, branches, tags and Git configuration are shared with the developer’s repository, so a stash you make or drop, or another branch you move or delete, is the developer’s too.';
 
@@ -190,13 +193,14 @@ async function runTurn(ctx, row, origin, owner) {
     if (getTurnState(db, row.id) === 'stopping') ctl.abort();
     ctl.signal.throwIfAborted();
     disabled.requireEnabled(r);
-    const workdir = space
-      ? (space.cwd === space.worktree || await stat(space.cwd).then((st) => st.isDirectory(), () => false)
-        ? space.cwd
-        : space.worktree)
-      : projectRoot;
+    // Like Claude Code's worktree sessions, an agent whose folder is not in its
+    // worktree (not committed yet, or moved) starts at the worktree's top and is told so.
+    const folderMissing = Boolean(space && space.cwd !== space.worktree &&
+      !await stat(space.cwd).then((st) => st.isDirectory(), () => false));
+    const workdir = space ? (folderMissing ? space.worktree : space.cwd) : projectRoot;
     const envelope = [
       space?.preparation?.turn === row.id && space.preparation.note,
+      folderMissing && missingFolderNote(relative(space.worktree, space.cwd)),
       space && (created || !row.thread) && linkedWorktreeNote,
       space && unfinishedNote(db, row.agentId, row.id, space),
       space &&

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import {
   checkGit,
   git,
@@ -134,6 +134,10 @@ export async function captureEdits(
   const nested = await listNestedUntrackedRepos(space.worktree, leaveOut);
   const wt = await inspectWorkingTree(space, leaveOut, nested);
 
+  // The assigned folder was not in the commit the worktree started from, so the agent began at the worktree's top.
+  const folder = space.cwd && space.cwd !== space.worktree ? relative(space.worktree, space.cwd) : '';
+  const missingFolder = folder && !(await git(space.worktree, ['ls-tree', '--name-only', space.head, '--', folder]).catch(() => ''))
+    ? folder : '';
   const ahead = await commitsAhead(space.repo, space.head, worktreeHead);
   const hasCommits = ahead > 0;
   const detached = Boolean(hasCommits && !currentBranch);
@@ -201,6 +205,7 @@ export async function captureEdits(
     ...(detached ? { detached: true } : {}),
     ...(wt.uncommitted ? { uncommitted: true } : {}),
     ...(hasCommits && wt.uncommitted ? { uncapturedOnDisk: true } : {}),
+    ...(missingFolder ? { startedAtWorktreeRoot: missingFolder } : {}),
     ...(wt.nested.length ? { nestedRepos: wt.nested.slice(0, 10) } : {}),
     ...(wt.inProgress ? { inProgressGitOp: true } : {}),
     fingerprints: wt.fingerprints,

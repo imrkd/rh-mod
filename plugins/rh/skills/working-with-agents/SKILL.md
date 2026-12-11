@@ -42,6 +42,7 @@ Isolated worktrees start from the originating repository's committed `HEAD` on t
 
 Integrating wanted isolated edits is your responsibility. When the assignment asked for a change, verify the originating checkout (`work.repoRoot`, the checkout it started from — which may be a nested repository) and intended target branch, and verify the checkout before reporting completion — do not wait for the person to ask, and keep internal worktrees and branches out of chat:
 - When the result is cleanly committed (`!work.uncommitted`), inspect `work.inspect` (`base..commit`) and bring the exact reviewed `work.commit` into `work.repoRoot` with Git.
+- When `work.startedAtWorktreeRoot` names a folder, that folder was not committed, so the agent worked at the worktree's top without its files. Tell the person, and offer to commit it and run again or to run the agent in the project checkout.
 - When the result has uncommitted edits (`work.uncommitted`, `work.uncapturedOnDisk`, or a retained `worktreePath` with conflicts/nested repos/dirty submodules), inspect them directly in `work.worktreePath` (`git -C <worktreePath> status` and `diff`) and bring the wanted edits into `work.repoRoot` yourself (via Git or ordinary tools). Merging `work.commit` alone will not bring in uncommitted on-disk work.
 For a proposal-only request, leave the branch and worktree unmerged. Project-folder edits are already in the checkout (`projectEdits` lists tool edits, not shell edits).
 
