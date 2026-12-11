@@ -107,9 +107,13 @@ test('PreToolUse denies timer and subagent tools locally with reasons while forw
   assert.equal(await f.invoke(f.event), 'auto_approve');
   assert.equal(calls.length, 1);
 
-  // Policy-only mode (no onTool, e.g. agy acp editor mode) still mounts PreToolUse and allows other tools.
+  // Policy-only mode (no onTool, e.g. agy acp editor mode) matches only the blocked tools
+  // and never answers allow, so other tools keep Antigravity's own permission flow.
   const policyOnly = await fixture(t, null);
   assert.equal(policyOnly.hooks.PreToolUse.length, 1);
+  const matcher = new RegExp('^(?:' + policyOnly.hooks.PreToolUse[0].matcher + ')$');
+  assert.ok(matcher.test('schedule') && matcher.test('invoke_subagent') && matcher.test('wait'));
+  assert.ok(!matcher.test('write_file') && !matcher.test('run_command') && !matcher.test('wait_for'));
   await assert.rejects(stat(join(dirname(policyOnly.directory), 'channel.json')), { code: 'ENOENT' });
   assert.deepEqual((await policyOnly.invokePacket({ ...policyOnly.event, toolCall: { id: 't1', name: 'schedule', args: {} } })).output, {
     decision: 'deny', reason: timerReason,
@@ -120,7 +124,7 @@ test('PreToolUse denies timer and subagent tools locally with reasons while forw
   assert.deepEqual((await policyOnly.invokePacket({
     ...policyOnly.event,
     toolCall: { id: 'w1', name: 'write_file', args: { Path: '/tmp/a', Content: 'x'.repeat(2 * 1024 * 1024) } },
-  })).output, { decision: 'allow' });
+  })).output, {});
 });
 
 test('large irrelevant hook output does not hide a later invocation or alter permission evidence', async t => {

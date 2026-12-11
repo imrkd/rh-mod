@@ -1541,7 +1541,7 @@ test('runAntigravity mounts PreToolUse hook even without permission/steering and
     decision: 'deny',
     reason: 'Subagents are turned off in this run. Do the work directly in this turn.',
   });
-  assert.deepEqual(recorded.readRes, { decision: 'allow' });
+  assert.deepEqual(recorded.readRes, {}, "other tools keep Antigravity's own permission flow");
 });
 
 test('Antigravity editor mode mounts PreToolUse hook without steering and does not set OPENCODE_CONFIG_CONTENT', async (t) => {

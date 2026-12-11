@@ -6,7 +6,8 @@ import { projectJson } from './json-projection.mjs';
 const channelFile = process.argv[2];
 const invocation = process.argv[3] === 'invocation';
 const policyOnly = !invocation && !channelFile;
-let output = invocation ? {} : policyOnly ? {decision:'allow'} : {decision:'deny'};
+// Policy-only mode never allows: a call it does not deny keeps Antigravity's own permission flow.
+let output = invocation || policyOnly ? {} : {decision:'deny'};
 
 async function post(path, body, maxReply, timeoutMs) {
   const {port, token} = JSON.parse(await readFile(channelFile, 'utf8'));

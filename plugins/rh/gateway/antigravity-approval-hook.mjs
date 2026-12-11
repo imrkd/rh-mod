@@ -20,6 +20,10 @@ const subagentTools = new Set([
 const timerDenial = "Timers are turned off in this run. Don't wait; continue the work directly or return your answer.";
 const subagentDenial = 'Subagents are turned off in this run. Do the work directly in this turn.';
 
+// Without an approval handler the hook only sees these tools, so every other
+// call keeps Antigravity's own permission flow.
+const blockedToolMatcher = [...timerTools, ...subagentTools].join('|');
+
 export function antigravityDeniedToolReason(name) {
   if (timerTools.has(name)) return timerDenial;
   if (subagentTools.has(name)) return subagentDenial;
@@ -171,7 +175,7 @@ export async function openAntigravityApprovalHook(cwd, onTool, signal, onInvocat
     const invocation = [{type:'command', command:invocationCommand, timeout:10}];
     await writeFile(join(directory, '.agents', 'hooks.json'), JSON.stringify({
       [`rh-agent-${randomBytes(8).toString('hex')}`]: {
-        PreToolUse:[{matcher:'*', hooks:[hook]}],
+        PreToolUse:[{matcher:onTool ? '*' : blockedToolMatcher, hooks:[hook]}],
         ...(onInvocation ? {PreInvocation:invocation, PostInvocation:invocation} : {}),
       },
     }), {mode:0o400, flag:'wx'});
