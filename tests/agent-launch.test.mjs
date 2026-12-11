@@ -839,6 +839,36 @@ test('a live carrier uses the exact turn for SendMessage and TaskStop, then Moni
   assert.equal(f.prompts.length,1);
 });
 
+test('SendMessage to a running rh-mod agent reports delivered only when steering is accepted', async () => {
+  const f = fixture();
+  await registerAgentTypes(f.host);
+  const {nativeId} = await submitSingleAgent(f.host,'start',carrierInput);
+
+  for (const state of ['pending', 'sending', 'unconfirmed']) {
+    f.message = async () => response({ state });
+    const result = await f.send({ to: nativeId, text: 'Focus on errors.', origin: { kind: 'model' } });
+    assert.equal(result.isDelivered, false, `state ${state} must not report delivered`);
+    assert.match(result.reason, /not (accepted|confirmed)/i);
+  }
+
+  for (const stderr of [
+    'The turn already ended. Wait for its result before following up.',
+    'This agent is waiting for a permission decision. Use review_agent_permission.',
+    'This agent is waiting for an answer. Use answer_agent.',
+  ]) {
+    f.message = async () => ({ exitCode: 1, stdout: '', stderr });
+    const result = await f.send({ to: nativeId, text: 'Focus on errors.', origin: { kind: 'model' } });
+    assert.equal(result.isDelivered, false);
+    assert.equal(result.reason, stderr);
+  }
+
+  f.message = async () => response({ state: 'accepted' });
+  assert.deepEqual(
+    await f.send({ to: nativeId, text: 'Focus on errors.', origin: { kind: 'model' } }),
+    { isDelivered: true },
+  );
+});
+
 test('an accepted gateway turn returns through Monitor when its carrier is unavailable', async () => {
   for (const fallback of ['refused', 'at the limit', 'background disabled']) {
     const f = fixture();

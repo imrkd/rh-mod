@@ -124,7 +124,6 @@ export async function runCodexSession(route, request, events, signal) {
         cancelAllPermissions();
       }
       if (method === 'item/started' && p.item?.type === 'reasoning') events.steps?.thinking();
-      if (method === 'item/fileChange/patchUpdated') rememberFileChanges(p.itemId, p.changes);
       if (method === 'item/started' && p.item?.id) {
         if (p.item.type === 'fileChange') rememberFileChanges(p.item.id, p.item.changes);
         events.steps?.started(p.item.id, codexStep(p.item, roots));

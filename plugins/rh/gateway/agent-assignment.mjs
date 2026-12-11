@@ -52,8 +52,8 @@ export async function agentStartStatus(ctx, { requestId, session, acceptBefore }
 async function requireSignedIn(ctx, route, directory) {
   const { accounts, auth } = ctx;
   if (route.profileId) {
-    const profile = accounts.lookup(route.profileId);
-    if (profile?.state === 'needs sign-in') throw Error(signedOutMessage(profile.name, { savedClaude: true }));
+    const refusal = await accounts.recheckSignedOut(route.profileId);
+    if (refusal) throw Error(refusal);
     return;
   }
   const adapter = route.adapter || route.harness;

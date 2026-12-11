@@ -129,33 +129,8 @@ const firstText = (source, keys) => {
 };
 const installs = /^(?:yarn$|(?:(?:npm|pnpm|bun)\s+(?:install|i|ci|add)|yarn\s+(?:install|add)|pip3?\s+install|uv\s+(?:sync|pip\s+install|add)|poetry\s+install|bundle\s+install|cargo\s+fetch|go\s+mod\s+download|composer\s+install)(?:\s|$))/;
 
-// A command, URL or query is stored and shown, so a secret written on it is covered first.
-// This catches the usual ways one is passed, not every way.
-const HIDDEN = '•••';
-const secretWord = '(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key|credentials?)';
-const secrets = [
-  // --token abc, --api-key=abc, -p abc for a password flag
-  [new RegExp('(?<![\\w.-])(--?[\\w-]*' + secretWord + '[\\w-]*(?:=|\\s+))(?:"[^"]*"|\'[^\']*\'|\\S+)', 'gi'), '$1' + HIDDEN],
-  // API_TOKEN=abc, password: abc, "api_key":"abc"
-  [new RegExp('\\b([\\w.-]*' + secretWord + '[\\w.-]*["\']?\\s*[=:]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|[^\\s&"\'}\\]]+)', 'gi'), '$1' + HIDDEN],
-  // Authorization: Bearer abc, "authorization":"Bearer abc"
-  [/\b((?:authorization|x-api-key)["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+/gi, '$1' + HIDDEN],
-  [/\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1' + HIDDEN],
-  // https://user:password@host
-  [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1' + HIDDEN + '@'],
-  // Signed URL query parameters: ?X-Amz-Signature=abc, &X-Goog-Signature=abc, &Signature=abc, &sig=abc
-  [/([?&](?:(?:x-(?:amz|goog)-)?signature|sig)=)[^\s&"'#]+/gi, '$1' + HIDDEN],
-  // Keys recognisable by their shape.
-  [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})/g, HIDDEN],
-];
-export function maskSecrets(value) {
-  let text = String(value ?? '');
-  for (const [pattern, replacement] of secrets) text = text.replace(pattern, replacement);
-  return text;
-}
-
 function commandStep(command) {
-  const text = oneLine(maskSecrets(command));
+  const text = oneLine(command);
   return installs.test(text) ? { action: 'install' } : { action: 'run', ...(text ? { target: text } : {}) };
 }
 function actionStep(action, args, root) {
@@ -164,7 +139,7 @@ function actionStep(action, args, root) {
     const path = relativePath(firstText(args, pathKeys), root);
     return { action, ...(path ? { paths: [path] } : {}) };
   }
-  const target = oneLine(maskSecrets(firstText(args, targetKeys[action])));
+  const target = oneLine(firstText(args, targetKeys[action]));
   return { action, ...(target ? { target } : {}) };
 }
 

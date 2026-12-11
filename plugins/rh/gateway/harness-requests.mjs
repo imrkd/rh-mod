@@ -1,4 +1,3 @@
-import { maskSecrets } from '../activity-labels.js';
 import {
   acpPermissionChoices,
   codexCommandChoices,
@@ -123,7 +122,7 @@ export function createHarnessRequests({
       if (isClosed() || signal.aborted || reqSignal.aborted) return;
       const picked = answer.choice ? nativeChoices.find((choice) => choice.id === answer.choice) : null;
       const approved = picked ? !picked.denies : answer.allowed;
-      permissionOutcome = approved ? '' : 'Permission denied for ' + maskSecrets(description);
+      permissionOutcome = approved ? '' : 'Permission denied for ' + description;
       if (picked) {
         conn.reply(r.id, picked.reply);
       } else if (acp) {

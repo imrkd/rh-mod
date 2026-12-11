@@ -713,3 +713,62 @@ test('a slow or errored sign-in recheck does not refuse launch and preserves rec
     );
   }
 });
+
+test('saved Claude account marked signed out is rechecked before refusing launch or follow-up and refuses only on positive evidence', async (t) => {
+  const f = await authFixture(t);
+  const session = randomUUID();
+  const signedInPayload = { email: 'work@fixture.invalid', orgId: 'work-org', authMethod: 'claude.ai', storedClaudeAiLogin: true, loggedIn: true };
+  const signedOutPayload = { loggedIn: false, authMethod: 'none' };
+  const { added: workId } = await f.call('claude-account', { action: 'add', directory: f.work, name: 'Work' });
+  const route = { harness: 'Work', profileId: workId, model: 'sonnet', workspace: 'project' };
+
+  // Start an initial agent so we can test both launch and follow-up.
+  const [initial] = await f.call('start', { session, message: 'Initial check', route, waitMs: 5000 });
+  assert.equal(initial.state, 'done', initial.error);
+
+  const markSignedOut = async () => {
+    await f.writeLogin(f.work, signedOutPayload);
+    const checked = await f.call('claude-account', { action: 'check', id: workId });
+    assert.equal(checked.profiles.find((p) => p.id === workId)?.state, 'needs sign-in');
+  };
+
+  // Positive sign-out evidence still refuses both launch and follow-up.
+  await markSignedOut();
+  await assert.rejects(
+    f.call('start', { session, message: 'Still signed out', route }),
+    (err) => err.message === 'Work is signed out; sign in on the Harnesses tab and try again.',
+  );
+  await assert.rejects(
+    f.call('followup', { session, agentId: initial.id, message: 'Still signed out follow-up' }),
+    (err) => err.message === 'Work is signed out; sign in on the Harnesses tab and try again.',
+  );
+
+  // Signing back in clears the stale mark on the very next launch without a manual refresh.
+  await f.writeLogin(f.work, signedInPayload);
+  const [relaunched] = await f.call('start', { session, message: 'Launch after sign-in', route, waitMs: 5000 });
+  assert.equal(relaunched.state, 'done', relaunched.error);
+  assert.equal((await f.call('accounts', {})).profiles.find((p) => p.id === workId)?.state, 'ready');
+
+  // Same for follow-up on an existing agent with a stale signed-out mark.
+  await markSignedOut();
+  await f.writeLogin(f.work, signedInPayload);
+  const [followed] = await f.call('followup', { session, agentId: initial.id, message: 'Follow-up after sign-in', waitMs: 5000 });
+  assert.equal(followed.state, 'done', followed.error);
+  assert.equal((await f.call('accounts', {})).profiles.find((p) => p.id === workId)?.state, 'ready');
+
+  // Slow/timed-out recheck has no positive sign-out evidence: does not refuse launch and preserves the recorded mark until the runner verifies.
+  await markSignedOut();
+  await f.writeLogin(f.work, signedInPayload);
+  const holdFile = join(f.work, 'auth-hold');
+  await writeFile(holdFile, 'hold');
+  try {
+    const [duringHold] = await f.call('start', { session, message: 'Launch during slow recheck', route, waitMs: 0 });
+    assert.equal((await f.call('accounts', {})).profiles.find((p) => p.id === workId)?.state, 'needs sign-in');
+    await rm(holdFile, { force: true });
+    const done = await f.call('status', { session, agentId: duringHold.id, waitMs: 6000 });
+    assert.equal(done.state, 'done', done.error);
+    assert.equal((await f.call('accounts', {})).profiles.find((p) => p.id === workId)?.state, 'ready');
+  } finally {
+    await rm(holdFile, { force: true });
+  }
+});

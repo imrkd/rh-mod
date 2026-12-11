@@ -147,8 +147,15 @@ async function send($, e, next) {
     const receipt = await gateway($, 'message-agent', {
       agentId:task.agentId, session:task.session, expectedTurn:run.turnId, message:e.text,
     }, undefined, task.root);
-    if (['accepted','pending','sending'].includes(receipt.state)) return {isDelivered:true};
-    return {isDelivered:false, reason:receipt.detail || 'The correction was not confirmed. Check activity before sending it again.'};
+    if (receipt.state === 'accepted') return {isDelivered:true};
+    return {
+      isDelivered:false,
+      reason:receipt.detail || (
+        ['pending', 'sending'].includes(receipt.state)
+          ? 'The correction was not accepted by the harness in time (still ' + receipt.state + '). Check activity before sending it again or follow up once the turn ends.'
+          : 'The correction was not confirmed. Check activity before sending it again.'
+      ),
+    };
   } catch (error) {
     return {isDelivered:false, reason:String(error.message || error)};
   }

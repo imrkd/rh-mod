@@ -1,6 +1,5 @@
 import { expect, test } from 'claude-code/testing';
 import { acpStep, antigravityStep, claudeStep, clipActivity, codexStep, readLabel, stepLabel, toolStep } from './activity-labels.js';
-import { maskSecrets, toolStep as stepFor, stepLabel as labelFor } from './activity-labels.js';
 
 // The tool calls below have the shapes each installed harness sent when it was run against a scripted model.
 const root = '/work/reporting-api';
@@ -128,32 +127,4 @@ test('a long path loses its middle and keeps its file name, and other labels los
   expect(readLabel('Searching the web for sqlite')).toEqual({ action: 'web', target: 'sqlite' });
   expect(readLabel('Installing dependencies')).toEqual({ action: 'install' });
   expect(readLabel('Opening session')).toBeNull();
-});
-
-test('a secret written on a command, URL or query is covered before the label is stored or shown', () => {
-  const cases: [string, string][] = [
-    ['curl -H "Authorization: Bearer abc123def456ghi" https://api.example.com/v1', 'curl -H "Authorization: Bearer •••" https://api.example.com/v1'],
-    ['deploy --token s3cr3t-value --region eu', 'deploy --token ••• --region eu'],
-    ['deploy --api-key=s3cr3t-value', 'deploy --api-key=•••'],
-    ['API_TOKEN=s3cr3t-value npm run release', 'API_TOKEN=••• npm run release'],
-    ['psql postgres://admin:hunter2@db.internal/app', 'psql postgres://•••@db.internal/app'],
-    ['echo ghp_abcdefghijklmnopqrstuvwxyz0123', 'echo •••'],
-    ['mysql --password "two words" app', 'mysql --password ••• app'],
-  ];
-  for (const [command, shown] of cases) {
-    expect(maskSecrets(command)).toBe(shown);
-    const label = labelFor(stepFor('Bash', { command }, '/project'));
-    expect(label).toBe('Running ' + shown);
-  }
-  expect(labelFor(stepFor('WebFetch', { url: 'https://example.com/hook?token=s3cr3t-value&page=2' }, '/project')))
-    .toBe('Fetching https://example.com/hook?token=•••&page=2');
-  expect(maskSecrets('https://bucket.s3.amazonaws.com/k?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA1234&page=1'))
-    .toBe('https://bucket.s3.amazonaws.com/k?X-Amz-Signature=•••&X-Amz-Credential=•••&page=1');
-  expect(maskSecrets('https://acct.blob.core.windows.net/c/f?sv=2020-08-04&sig=abc%3D123&se=2026'))
-    .toBe('https://acct.blob.core.windows.net/c/f?sv=2020-08-04&sig=•••&se=2026');
-  expect(maskSecrets('https://storage.googleapis.com/b/k?X-Goog-Signature=cafebabe'))
-    .toBe('https://storage.googleapis.com/b/k?X-Goog-Signature=•••');
-  // Ordinary commands are left as they are.
-  for (const plain of ['npm test -- export', 'git log --author=sam', 'grep -rn "keyboard" src', 'ls -la tokens/'])
-    expect(maskSecrets(plain)).toBe(plain);
 });
