@@ -73,20 +73,10 @@ export function storeLocks(db) {
   }
 
   // present is the cheap, synchronous form for use inside a transaction: it does not check the holder.
-  // heldByOther checks whether another process (not this one's active hold) owns the lock.
   return {
     hold,
     held,
     present: (name) => Boolean(read.get(name)),
-    heldByOther: (name) => !mine.has(name) && Boolean(read.get(name)),
     isMine: (name) => mine.has(name),
   };
-}
-
-export function holdUnlessHeld(locks, name, heldLocks, operation, options) {
-  if (heldLocks?.has(name)) {
-    if (!locks.isMine(name)) throw Error('Expected lock ' + name + ' to be held by this process.');
-    return operation();
-  }
-  return locks.hold(name, operation, options);
 }

@@ -102,11 +102,9 @@ async function check(repo, env) {
       VALUES(?,?,?,'done',?,?,?,?)`);
     const one = Number(turn.run(id, first, 'Inspect the first caller.', now, now, now + 1000, 'First answer.').lastInsertRowid);
     const two = Number(turn.run(id, second, 'Inspect the other caller.', now + 2000, now + 2000, now + 3000, 'Second answer.').lastInsertRowid);
-    const receipt = db.prepare('INSERT INTO receipts(root,op,digest,batch) VALUES(?,?,?,?)');
-    const owner = db.prepare('INSERT INTO receipt_owners(root,op,session) VALUES(?,?,?)');
+    const receipt = db.prepare('INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)');
     for (const [op, batch] of [['pane-first', first], ['pane-second', second]]) {
-      receipt.run(root, op, 'fixture', batch);
-      owner.run(root, op, SESSION);
+      receipt.run(root, op, 'fixture', batch, SESSION);
     }
     const observation = db.prepare("INSERT INTO observations(turn_id,kind,event_key,body,at) VALUES(?,'tool-call','step',?,?)");
     observation.run(one, 'Reading first.ts', now + 500);
@@ -179,8 +177,7 @@ async function check(repo, env) {
           'gpt-6.2-sol');
       autocompleteDb.prepare(`INSERT INTO turns(agent,batch,input,state,created,started,heartbeat,event) VALUES(?,?,?,'running',?,?,?,?)`)
         .run(held, batch, 'Review installed autocomplete', clock, clock, clock, 'Reading fixture.ts');
-      autocompleteDb.prepare("INSERT INTO receipts(root,op,digest,batch) VALUES(?,'autocomplete','fixture',?)").run(root, batch);
-      autocompleteDb.prepare("INSERT INTO receipt_owners(root,op,session) VALUES(?,'autocomplete',?)").run(root, SESSION);
+      autocompleteDb.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,'autocomplete','fixture',?,?)").run(root, batch, SESSION);
       const modelRequests = () => existsSync(env.RH_MOD_FIXTURE_AUDIT) ? readFileSync(env.RH_MOD_FIXTURE_AUDIT, 'utf8')
         .split('\n').filter(line => line.includes('/v1/messages')).length : 0;
       const before = modelRequests();

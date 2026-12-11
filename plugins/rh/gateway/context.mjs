@@ -1,9 +1,9 @@
 import { realpath } from 'node:fs/promises';
 import { installedHarnesses } from './installed.mjs';
 import { namedModels } from '../models.js';
-import { agyPicker, openCodeConfig, codexCache } from './model-list.mjs';
+import { openCodeConfig, codexCache } from './model-list.mjs';
 const root = await realpath(process.cwd());
-export async function catalog(profiles = [], includeAgyPicker = false, disabled, auth) {
+export async function catalog(profiles = [], disabled, auth) {
   const entries = (await installedHarnesses()).map((entry) => {
     const off = Boolean(disabled?.isHarnessDisabled(entry.name));
     const signedOut = !off && Boolean(entry.found && auth?.isSignedOut(entry.name));
@@ -40,15 +40,5 @@ export async function catalog(profiles = [], includeAgyPicker = false, disabled,
   ]);
   for (const row of openCode) models.push({ adapter: 'OpenCode', model: row.model });
   for (const row of codex) models.push({ adapter: 'Codex', model: row.model });
-  const data = { harnesses: entries, models };
-  if (
-    includeAgyPicker &&
-    !disabled?.isHarnessDisabled('agy') &&
-    entries.some((entry) => entry.name === 'agy' && entry.found)
-  ) {
-    data.agyPicker = await agyPicker();
-    if (data.agyPicker.signedOut) auth?.set('agy', 'signed out');
-    else if (data.agyPicker.models?.length) auth?.set('agy', 'ready');
-  }
-  return data;
+  return { harnesses: entries, models };
 }

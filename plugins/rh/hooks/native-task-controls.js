@@ -19,7 +19,7 @@ async function beginFollowUp($, task, message) {
   try {
     const agents = await submitAssignments($, 'followup', {
       agentId:task.agentId, session:task.session, message, requestId, waitMs:0,
-      returnToChat:true, inlineResult:false,
+      returnToChat:true,
     });
     const [agent] = agents;
     if (!agent?.turnId) throw Error('The gateway did not confirm the follow-up turn.');

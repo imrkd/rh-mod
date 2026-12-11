@@ -14,32 +14,28 @@ import { storeRefusal } from '../store-refusal.js';
 // one turn. A run is the assignment transcript across turns, keyed by the first turn's batch.
 const schema = `CREATE TABLE IF NOT EXISTS "agents"(id TEXT PRIMARY KEY,root TEXT NOT NULL,brief TEXT NOT NULL,route TEXT NOT NULL,thread TEXT,model TEXT);
 CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY,agent TEXT NOT NULL,batch TEXT NOT NULL,input TEXT NOT NULL,state TEXT NOT NULL,
- created INTEGER NOT NULL,started INTEGER,ended INTEGER,heartbeat INTEGER,reply TEXT,usage TEXT,context TEXT,event TEXT,error TEXT);
+ created INTEGER NOT NULL,started INTEGER,ended INTEGER,heartbeat INTEGER,reply TEXT,usage TEXT,context TEXT,event TEXT,error TEXT,
+ revision TEXT,return_state TEXT);
 CREATE INDEX IF NOT EXISTS agents_by_root ON agents(root);
 CREATE INDEX IF NOT EXISTS turns_by_agent ON turns(agent,id);
 CREATE UNIQUE INDEX IF NOT EXISTS turns_by_batch ON turns(batch);
-CREATE TABLE IF NOT EXISTS run_owners(batch TEXT PRIMARY KEY,root TEXT NOT NULL,created INTEGER NOT NULL,pid INTEGER,owner_pid INTEGER,owner_start TEXT);
+CREATE TABLE IF NOT EXISTS run_owners(batch TEXT PRIMARY KEY,root TEXT NOT NULL,created INTEGER NOT NULL,pid INTEGER,owner_pid INTEGER,owner_start TEXT,origin TEXT);
 CREATE INDEX IF NOT EXISTS run_owners_by_root ON run_owners(root);
-CREATE TABLE IF NOT EXISTS chat_returns(batch TEXT PRIMARY KEY,state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS native_tasks(root TEXT NOT NULL,session TEXT NOT NULL,native_id TEXT NOT NULL,
- agent TEXT NOT NULL,op TEXT NOT NULL,turn INTEGER NOT NULL,PRIMARY KEY(root,session,native_id));
-CREATE TABLE IF NOT EXISTS native_task_monitor_returns(turn INTEGER PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS run_bases(batch TEXT PRIMARY KEY, origin TEXT NOT NULL);
+ agent TEXT NOT NULL,op TEXT NOT NULL,turn INTEGER NOT NULL,delivery TEXT NOT NULL DEFAULT 'native',PRIMARY KEY(root,session,native_id));
 CREATE TABLE IF NOT EXISTS "agent_worktrees"(agent TEXT PRIMARY KEY, space TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_evidence(turn_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS turn_gateway_revisions(turn_id INTEGER PRIMARY KEY, revision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "agent_permissions"(id TEXT PRIMARY KEY,turn INTEGER NOT NULL,description TEXT NOT NULL,choices TEXT,decision TEXT);
 CREATE INDEX IF NOT EXISTS pending_agent_permissions ON agent_permissions(turn) WHERE decision IS NULL;
 CREATE TABLE IF NOT EXISTS agent_block_notices(id TEXT PRIMARY KEY,turn INTEGER NOT NULL,cleared INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS "agent_permission_targets"(turn INTEGER PRIMARY KEY,project TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,label TEXT NOT NULL,assignment INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS "agent_project_approvals"(id TEXT PRIMARY KEY,project TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,label TEXT NOT NULL,UNIQUE(project,adapter,profile));
-CREATE TABLE IF NOT EXISTS receipt_owners(root TEXT NOT NULL,op TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(root,op));
 CREATE TABLE IF NOT EXISTS observations(turn_id INTEGER NOT NULL, kind TEXT NOT NULL, event_key TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
  PRIMARY KEY(turn_id,kind,event_key));
 CREATE TABLE IF NOT EXISTS quota_samples(root TEXT NOT NULL,session TEXT NOT NULL,sampled INTEGER NOT NULL,readings TEXT NOT NULL,PRIMARY KEY(root,session));
 CREATE TABLE IF NOT EXISTS session_cost(agent TEXT PRIMARY KEY, amount REAL NOT NULL, currency TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS store_reconciled(root TEXT NOT NULL,session TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(root,session));
-CREATE TABLE IF NOT EXISTS receipts(root TEXT,op TEXT,digest TEXT NOT NULL,batch TEXT NOT NULL,PRIMARY KEY(root,op));`;
+CREATE TABLE IF NOT EXISTS receipts(root TEXT NOT NULL,op TEXT NOT NULL,digest TEXT NOT NULL,batch TEXT NOT NULL,session TEXT,PRIMARY KEY(root,op));`;
 
 const create = db => {
   for (const sql of [schema, steeringSchema, accountSchema, disabledHarnessSchema, harnessAuthSchema, lockSchema]) db.exec(sql);

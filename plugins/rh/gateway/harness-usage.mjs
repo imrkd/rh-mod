@@ -48,8 +48,6 @@ export function createCodexUsage(isNewThread, events) {
 
 // Track ACP session cost, context window occupancy, and turn token usage.
 export function createAcpUsage(events) {
-  let context = null;
-
   return {
     onUpdate(u) {
       if (u.sessionUpdate !== 'usage_update') return;
@@ -62,8 +60,7 @@ export function createAcpUsage(events) {
         events.sessionCost?.(u.cost.amount, u.cost.currency);
       }
       if (number(u.used) !== null && number(u.size) !== null) {
-        context = { used: u.used, size: u.size };
-        events.context?.(context);
+        events.context?.({ used: u.used, size: u.size });
       }
     },
     turnUsage(u) {
@@ -77,6 +74,5 @@ export function createAcpUsage(events) {
       };
       return Object.values(reported).some(Number.isFinite) ? reported : null;
     },
-    context: () => context,
   };
 }

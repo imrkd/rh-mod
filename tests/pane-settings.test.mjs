@@ -353,7 +353,7 @@ test('T1-18: autoFocus is one-shot per navigation/editor open and never emitted 
   assert.deepEqual(autoFocused(answerSecond), [], 'answer-0 drops autoFocus on next redraw');
 });
 
-test('T2-21: stopPaneTimers cancels all pane timers, monitor backs off on gateway errors, openPane catches ui.log rejections', async () => {
+test('T2-21: pane resets cancel all pane timers, monitor backs off on gateway errors, openPane catches ui.log rejections', async () => {
   reset();
   const cancelled = [];
   let monitorTick;
@@ -387,15 +387,15 @@ test('T2-21: stopPaneTimers cancels all pane timers, monitor backs off on gatewa
     process.removeListener('unhandledRejection', onUnhandled);
   }
 
-  // 2. stopPaneTimers($) cancels monitor, home sample timer, and pending-pane fallback timer.
-  assert.equal(typeof paneNavigation.stopPaneTimers, 'function', 'stopPaneTimers is exported from pane-navigation.js');
+  // 2. resetPaneNavigation + resetPaneData cancel monitor, home sample timer, and pending-pane fallback timer.
   S.paneVisible = true;
   S.panePending = true;
   S.screen = 'home';
   watch($, [{ id: 'a1', state: 'running' }]);
   scheduleHomeSample($, 60000);
   schedulePendingPaneFallback($, async () => 'fallback');
-  paneNavigation.stopPaneTimers($);
+  paneNavigation.resetPaneNavigation();
+  resetPaneData();
   assert.equal(isMonitorActive(), false, 'monitor cleared');
   assert.equal(isHomeSamplingActive(), false, 'home sample timer cleared');
   assert.equal(S.paneVisible, false, 'paneVisible cleared');

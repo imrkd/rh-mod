@@ -106,7 +106,7 @@ async function run(action, input) {
   }
   if (action === 'tidy-merged') {
     db.exec('PRAGMA busy_timeout=200');
-    await tidyProject(ctx, root, [], 0).catch(reportCleanup('tidyProject'));
+    await tidyProject(ctx, root, 0).catch(reportCleanup('tidyProject'));
     const removed = await tidyMergedProject(ctx, root).catch((error) => {
       reportCleanup('tidyMergedProject')(error);
       return [];
@@ -164,7 +164,7 @@ async function run(action, input) {
     scheduleScoreRefresh(db, home);
     return listModels(input, accounts, { prices: priceCatalog(db), scores: scoreCatalog(db), disabled, auth });
   }
-  if (action === 'catalog') return catalog(accounts.view().profiles, input.agyPicker === true, disabled, auth);
+  if (action === 'catalog') return catalog(accounts.view().profiles, disabled, auth);
   if (action === 'activity-message') return activityMessage(ctx, input);
   if (action === 'activity') return activityView(ctx, input);
   if (action === 'usage') return projectUsage(projectView(db, conversationRunRoot(db, root, input.session, input.run) || root, {

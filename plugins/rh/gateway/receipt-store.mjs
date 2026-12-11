@@ -1,8 +1,7 @@
 import { descendantPrefix, parseJson } from './database.mjs';
 
 export function getReceipt(db, project, requestId) {
-  return db.prepare(`SELECT r.batch,r.digest,o.session FROM receipts r
-    LEFT JOIN receipt_owners o ON o.root=r.root AND o.op=r.op WHERE r.root=? AND r.op=?`).get(project, requestId);
+  return db.prepare('SELECT batch,digest,session FROM receipts WHERE root=? AND op=?').get(project, requestId);
 }
 
 export function getReceiptOp(db, root, batch) {
@@ -19,14 +18,14 @@ export function isClearedReceipt(db, root, requestId, digest) {
 }
 
 export function findOwnedReceipt(db, root, requestId, session = '') {
-  return db.prepare(`SELECT r.root,r.batch,o.session FROM receipts r LEFT JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-    WHERE r.op=? AND (r.root=? OR (o.session=? AND instr(r.root,?)=1)) ORDER BY (r.root=?) DESC LIMIT 1`)
+  return db.prepare(`SELECT root,batch,session FROM receipts
+    WHERE op=? AND (root=? OR (session=? AND instr(root,?)=1)) ORDER BY (root=?) DESC LIMIT 1`)
     .get(requestId, root, session || '', descendantPrefix(root), root);
 }
 
 export function findSessionOwnedReceipt(db, root, requestId, session) {
-  return db.prepare(`SELECT r.root,r.batch FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-    WHERE r.op=? AND o.session=? AND (r.root=? OR instr(r.root,?)=1) ORDER BY (r.root=?) DESC LIMIT 1`)
+  return db.prepare(`SELECT root,batch FROM receipts
+    WHERE op=? AND session=? AND (root=? OR instr(root,?)=1) ORDER BY (root=?) DESC LIMIT 1`)
     .get(requestId, session, root, descendantPrefix(root), root);
 }
 
@@ -46,25 +45,21 @@ export function getLaunchReceipt(db, batch) {
     WHERE t.batch=? ORDER BY t.id`).all(batch);
 }
 
-export function insertRunBase(db, batch, origin) {
-  db.prepare('INSERT INTO run_bases VALUES(?,?)').run(batch, JSON.stringify(origin));
-}
-
-export function getRunBase(db, batch) {
-  return parseJson(db.prepare('SELECT origin FROM run_bases WHERE batch=?').get(batch)?.origin);
-}
-
-export function insertReceipt(db, { project, requestId, digest, batch, session, returnToChat, at, ownerPid = null, ownerStart = null }) {
-  db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(project, requestId, digest, batch);
-  if (session) db.prepare('INSERT INTO receipt_owners VALUES(?,?,?)').run(project, requestId, session);
-  if (session && returnToChat) db.prepare("INSERT INTO chat_returns VALUES(?,'pending')").run(batch);
-  db.prepare('INSERT INTO run_owners(batch,root,created,owner_pid,owner_start) VALUES(?,?,?,?,?)')
-    .run(batch, project, at, ownerPid, ownerStart);
+export function insertReceipt(db, { project, requestId, digest, batch, session, at, ownerPid = null, ownerStart = null, origin = null }) {
+  db.prepare('INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)')
+    .run(project, requestId, digest, batch, session || null);
+  db.prepare('INSERT INTO run_owners(batch,root,created,owner_pid,owner_start,origin) VALUES(?,?,?,?,?,?)')
+    .run(batch, project, at, ownerPid, ownerStart, origin ? JSON.stringify(origin) : null);
 }
 
 export function getRunOwner(db, batch) {
-  const row = db.prepare('SELECT owner_pid,owner_start FROM run_owners WHERE batch=?').get(batch);
-  return row?.owner_pid ? { ownerPid: row.owner_pid, ownerStart: row.owner_start || null } : null;
+  const row = db.prepare('SELECT owner_pid,owner_start,origin FROM run_owners WHERE batch=?').get(batch);
+  if (!row) return null;
+  return {
+    ownerPid: row.owner_pid || null,
+    ownerStart: row.owner_start || null,
+    origin: parseJson(row.origin),
+  };
 }
 
 export function claimRunOwner(db, batch, root, pid) {
@@ -79,17 +74,6 @@ export function deleteRunOwner(db, batch, pid) {
 export function hasReceiptRunOwner(db, receiptRoot, requestId) {
   return Boolean(db.prepare('SELECT 1 FROM run_owners u JOIN receipts r ON r.batch=u.batch WHERE r.root=? AND r.op=?')
     .get(receiptRoot, requestId));
-}
-
-export function getChatReturnState(db, batch) {
-  return db.prepare('SELECT state FROM chat_returns WHERE batch=?').get(batch)?.state;
-}
-
-export function markChatReturnInline(db, batch, project, session) {
-  db.prepare(`UPDATE chat_returns SET state='inline' WHERE batch=? AND state='pending'
-    AND EXISTS (
-    SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-    WHERE r.batch=chat_returns.batch AND r.root=? AND o.session=?)`).run(batch, project, session);
 }
 
 export function claimStoreReconcile(db, root, session, at, expireBefore) {

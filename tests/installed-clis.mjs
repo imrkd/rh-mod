@@ -172,7 +172,7 @@ async function main() {
         const step = { harness: name, model: { Codex: 'gpt-6.2-sol', agy: 'gemini-4-neon', OpenCode: 'rhfixture/review' }[name] };
         if (name === 'agy') {
           step.model = 'Gemini 4 Neon (High)';
-          const available = (await command(repo, env, 'catalog', { agyPicker: true })).agyPicker.models;
+          const available = (await command(repo, env, 'list-models', { harness: 'agy' })).models;
           assert.ok(available.some((m) => m.model === 'gemini-4-neon' && m.efforts.includes('high')));
         }
         const firstStarted = await command(repo, env, 'start', { route: step, message: 'Review the export API.', waitMs: 25000 });

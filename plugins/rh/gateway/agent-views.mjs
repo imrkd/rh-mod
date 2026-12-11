@@ -20,7 +20,6 @@ import {
   getPartialAnswer,
   getPendingTurnPermission,
   getTurnBrief,
-  getTurnGatewayRevision,
   isTerminalState as terminal,
   listAgentTurnReplies,
   listAgentTurns,
@@ -28,7 +27,7 @@ import {
   listTurnHistory,
   previewText as preview,
 } from './turn-store.mjs';
-import { getChatReturnState, getReceiptOp } from './receipt-store.mjs';
+import { getReceiptOp } from './receipt-store.mjs';
 import {
   getLatestRecordedEvidence,
   getPresentSpace,
@@ -189,10 +188,10 @@ export function agentView(ctx, agentId, full = true, session = '', latestOnly = 
   const usageTotal = usageThrough(visibleTurns);
   const mixed = visibleTurns.length !== scopedTs.length;
   const state = outcomeState(observed(t));
-  const gatewayRevision = latestOnly && getTurnGatewayRevision(db, t.id);
+  const gatewayRevision = latestOnly && t.revision;
   const gatewayOnDisk = gatewayRevision && ['running', 'stopping'].includes(state) && gatewayCodeRevision();
   const owner = session || full ? turnOwner(db, t.id) : undefined;
-  const returnState = getChatReturnState(db, t.batch);
+  const returnState = t.return_state || undefined;
   const presentSpace = full && getPresentSpace(db, agent.id);
   const presentOnDisk = Boolean(presentSpace?.worktree && existsSync(presentSpace.worktree));
   const space = state === 'unknown' && presentOnDisk ? presentSpace : null;

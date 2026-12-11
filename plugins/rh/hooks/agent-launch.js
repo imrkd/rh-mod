@@ -32,7 +32,7 @@ async function launch($, e, request, next) {
   const run = newRun(task, requestId);
   try {
     const [agent] = await submitAssignments($, 'start', {
-      agentLaunch:true, session, returnToChat:true, inlineResult:false,
+      agentLaunch:true, session, returnToChat:true,
       route:{...entry.route, exactModel:true, effort:entry.named ? entry.route.effort : call.effort,
         workspace:call.isolation === 'worktree' ? 'worktree' : 'project'},
       summary:call.description, message:e.prompt, waitMs:0, requestId, acceptBefore:deadline - 750,

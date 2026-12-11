@@ -202,7 +202,7 @@ export async function finishNativeAttachCleanup(ctx, binding, input) {
 
 export async function tidy(ctx, agentId, waitMs, { staleCutoffMs } = {}) {
   const { db, home, locks } = ctx;
-  let removed = false, keptReason = '';
+  let removed = false;
   await locks.hold(worktreeLock(agentId), async () => {
     const row = getWorktreeWithRoute(db, agentId);
     const present = json(row?.space);
@@ -247,7 +247,6 @@ export async function tidy(ctx, agentId, waitMs, { staleCutoffMs } = {}) {
         if (!branchKept) await forgetOwner(removedSpace.repo, agentId).catch(() => {});
         await removeNativeTaskWorktrees(db, agentId, true);
         removed = true;
-        keptReason = '';
       }
     }
     const space = getStoredSpace(db, agentId);
@@ -258,7 +257,7 @@ export async function tidy(ctx, agentId, waitMs, { staleCutoffMs } = {}) {
       await removeNativeTaskWorktrees(db, agentId, true);
     }
   }, { waitMs });
-  return { removed, keptReason };
+  return { removed };
 }
 
 export async function retireUnedited(ctx, agentId, finishing = false, waitMs) {
@@ -292,14 +291,10 @@ export async function retireUnedited(ctx, agentId, finishing = false, waitMs) {
   }, { waitMs });
 }
 
-export async function tidyProject(ctx, project, alsoAgents = [], waitMs) {
-  const failed = new Map();
-  const owed = listOwedTidyAgents(ctx.db, project);
-  for (const agentId of new Set([...alsoAgents, ...owed.map((row) => row.agent)])) {
-    const result = await tidy(ctx, agentId, waitMs).catch((error) => ({ removed: false, keptReason: error.message }));
-    if (!result.removed && result.keptReason) failed.set(agentId, result.keptReason);
+export async function tidyProject(ctx, project, waitMs) {
+  for (const { agent: agentId } of listOwedTidyAgents(ctx.db, project)) {
+    await tidy(ctx, agentId, waitMs).catch(reportCleanup('tidy'));
   }
-  return failed;
 }
 
 export async function tidyMergedProject(ctx, project, { exclude = [], staleCutoffMs } = {}) {
@@ -484,7 +479,7 @@ async function reconcileStore(ctx) {
   const repo = await repositoryOf(root);
   const recorded = (agentId) => agentExists(db, agentId);
   const staleCutoffMs = await staleCleanupCutoff(root).catch(() => null);
-  await tidyProject(ctx, root, [], 0);
+  await tidyProject(ctx, root, 0);
   await tidyMergedProject(ctx, root, { staleCutoffMs });
   const finished = listUneditedFinishedAgents(db, root);
   for (const { agent } of finished) {

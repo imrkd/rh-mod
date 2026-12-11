@@ -102,7 +102,7 @@ export async function attachNativeTask($, {session, root, agent, prompt, next}) 
 export async function submitSingleAgent($, action, body, {next,deadline} = {}) {
   const [session, root] = await Promise.all([body.session || $.session.id(), $.session.root()]);
   if (!session || !root) throw Error('Open a Claude conversation in the project before assigning work.');
-  const result = await submitAssignments($,action,{...body,session,returnToChat:true,inlineResult:false},deadline);
+  const result = await submitAssignments($,action,{...body,session,returnToChat:true},deadline);
   if (!Array.isArray(result) || result.length !== 1) return {result};
   const [agent] = result;
   // A retried tool-use ID must not attach to a different, newer turn.

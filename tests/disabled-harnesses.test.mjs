@@ -124,12 +124,11 @@ test('disabled harnesses and saved Claude accounts persist across sessions and p
   await f.call('set-harness-disabled', { profileId: workId, disabled: true });
 
   // Persistence across a different project and a new session.
-  const catalogB = await f.call('catalog', { session: sessionB, agyPicker: true }, f.projectB);
+  const catalogB = await f.call('catalog', { session: sessionB }, f.projectB);
   for (const name of ['Codex', 'OpenCode', 'agy', 'Work']) {
     assert.equal(catalogB.harnesses.find((h) => h.name === name)?.disabled, true, `${name} stays disabled in project B`);
   }
   assert.equal(catalogB.harnesses.find((h) => h.name === 'Claude')?.disabled, undefined);
-  assert.equal(catalogB.agyPicker, undefined);
   assert.equal(catalogB.models.some((m) => m.adapter !== 'Claude'), false);
 
   // Zero probing across quota-reading, list-models, agent-models, catalog and claude-session-allowance.

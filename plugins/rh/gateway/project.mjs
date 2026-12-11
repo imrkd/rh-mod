@@ -10,8 +10,8 @@ export function projectView(db, root, { session = '', runId = '', chatOnly = fal
   const rows = db
     .prepare(
       `WITH owned_batches AS (
-         SELECT DISTINCT r.root,r.batch FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-         WHERE (r.root=$root OR ($chatOnly AND instr(r.root,$childPrefix)=1)) AND o.session=$session AND $session!=''
+         SELECT DISTINCT r.root,r.batch FROM receipts r
+         WHERE (r.root=$root OR ($chatOnly AND instr(r.root,$childPrefix)=1)) AND r.session=$session AND $session!=''
        ), firsts AS (
          SELECT j.id agentId, min(t.id) firstId, max(t.id) FILTER (WHERE NOT $chatOnly OR b.batch IS NOT NULL) lastId,
            min(b.batch IS NOT NULL) allOwned
@@ -92,8 +92,8 @@ export function conversationRunRoot(db, root, session, run) {
   const row = db.prepare(`SELECT j.root FROM turns f JOIN agents j ON j.id=f.agent
     JOIN turns t ON t.agent=j.id WHERE f.batch=? AND f.id=(SELECT MIN(id) FROM turns WHERE agent=j.id)
     AND (j.root=? OR instr(j.root,?)=1) GROUP BY j.root
-    HAVING MIN(EXISTS(SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-      WHERE r.batch=t.batch AND r.root=j.root AND o.session=?))=1`)
+    HAVING MIN(EXISTS(SELECT 1 FROM receipts r
+      WHERE r.batch=t.batch AND r.root=j.root AND r.session=?))=1`)
     .get(run, root, root.endsWith(sep) ? root : root + sep, session);
   return row?.root;
 }

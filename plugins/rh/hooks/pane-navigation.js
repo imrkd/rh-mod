@@ -11,7 +11,7 @@ import {
   dropDisabledAllowances, dropProfileAllowances, invalidateAllowancesForEnable,
   loadAllowances, readChatUsage, readClaudeAccounts, recentAgents,
   resetAfterHistoryClear, sessionAction, setAgents, setClaudeAccounts,
-  stopMonitor, updateAgentView, watch,
+  updateAgentView, watch,
 } from './pane-data.js';
 import { readNamedAgents } from './named-agents.js';
 import { namedAgentSnapshot, namedAgentName } from './named-agent-store.js';
@@ -456,13 +456,6 @@ let paneFallbackTimer;
 export function cancelPendingPaneFallback() {
   paneFallbackTimer?.cancel();
   paneFallbackTimer = undefined;
-}
-export function stopPaneTimers(_$) {
-  stopMonitor();
-  stopHomeSampling();
-  cancelPendingPaneFallback();
-  S.paneVisible = false;
-  S.panePending = false;
 }
 export function schedulePendingPaneFallback($, readText, delay = PENDING_PANE_FALLBACK_MS) {
   cancelPendingPaneFallback();

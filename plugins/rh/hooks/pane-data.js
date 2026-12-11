@@ -203,7 +203,7 @@ export async function submitAssignments($, action, body, deadline) {
     try {
       const session = body.session ?? (deadline === undefined ? await $.session.id() :
         await withinStartBudget($, deadline, () => $.session.id()));
-      if (session) body = { returnToChat: true, inlineResult: Boolean(body.requestId), ...body, session };
+      if (session) body = { returnToChat: true, ...body, session };
     } catch {
       /* A surface without a session has no subscription reading. */
     }

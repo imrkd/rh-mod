@@ -28,11 +28,10 @@ export const steeringSchema = `
 export function turnOwner(db, turn) {
   return db
     .prepare(
-      `SELECT o.session FROM turns t JOIN agents j ON j.id=t.agent
-    JOIN receipts r ON t.batch=r.batch AND r.root=j.root
-    JOIN receipt_owners o ON o.root=r.root AND o.op=r.op WHERE t.id=?`,
+      `SELECT r.session FROM turns t JOIN agents j ON j.id=t.agent
+    JOIN receipts r ON t.batch=r.batch AND r.root=j.root WHERE t.id=?`,
     )
-    .get(turn)?.session;
+    .get(turn)?.session || undefined;
 }
 
 function owned(db, turn, session) {
@@ -96,10 +95,6 @@ export async function waitForInstruction(db, { id, turn }) {
     }
     return { instruction: id, turn, state, ...(detail ? { detail } : {}) };
   }
-}
-
-export function steer(db, agent, input) {
-  return waitForInstruction(db, queueInstruction(db, agent, input));
 }
 
 // Only the process driving this turn can send on its open transport. Claim once, even after a crash.

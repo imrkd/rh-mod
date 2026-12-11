@@ -12,8 +12,7 @@ export function findAgent(db, root, agentId, session = '', selected = {}) {
   const rows = db.prepare(`SELECT * FROM agents j WHERE id LIKE ? AND (root=? OR
     (?<>'' AND instr(root,?)=1 AND EXISTS (
       SELECT 1 FROM turns t JOIN receipts r ON r.batch=t.batch AND r.root=j.root
-      JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-      WHERE ${target} AND o.session=?))) LIMIT 2`)
+      WHERE ${target} AND r.session=?))) LIMIT 2`)
     .all(agentId + '%', root, session, descendantPrefix(root), ...selector, session);
   if (rows.length !== 1)
     throw Error(rows.length ? 'That agent ID is ambiguous.' : 'Agent not found in this project.');
@@ -86,10 +85,10 @@ export function listProjectAgents(db, root) {
 }
 
 export function listSessionAgents(db, root, session) {
-  return db.prepare(`SELECT DISTINCT j.id,t.id AS latest FROM receipt_owners o
-    JOIN receipts r ON r.root=o.root AND r.op=o.op JOIN turns t ON t.batch=r.batch
+  return db.prepare(`SELECT DISTINCT j.id,t.id AS latest FROM receipts r
+    JOIN turns t ON t.batch=r.batch
     JOIN agents j ON j.id=t.agent AND j.root=r.root
-    WHERE o.session=? AND (j.root=? OR instr(j.root,?)=1)
+    WHERE r.session=? AND (j.root=? OR instr(j.root,?)=1)
       AND t.id=(SELECT MAX(id) FROM turns WHERE agent=j.id)
     ORDER BY latest DESC LIMIT 40`).all(session, root, descendantPrefix(root));
 }
@@ -102,8 +101,8 @@ export function listActiveChatAgents(db, root, session, since) {
       AND t.state IN ('queued','running','stopping')
       AND coalesce(t.heartbeat,t.created)>=?
       AND EXISTS (
-        SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-        WHERE r.root=j.root AND r.batch=t.batch AND o.session=?)
+        SELECT 1 FROM receipts r
+        WHERE r.root=j.root AND r.batch=t.batch AND r.session=?)
     ORDER BY t.id DESC LIMIT 40`).all(root, descendantPrefix(root), since, session);
 }
 
@@ -115,8 +114,8 @@ export function listActiveLoopAgentIds(db, root, session, since, runs) {
     JOIN turns f ON f.id=(SELECT MIN(id) FROM turns WHERE agent=j.id)
     JOIN turns t ON t.id=(SELECT MAX(id) FROM turns WHERE agent=j.id)
     WHERE (j.root=? OR instr(j.root,?)=1) AND EXISTS (
-      SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-      WHERE r.root=j.root AND r.batch=t.batch AND o.session=?)
+      SELECT 1 FROM receipts r
+      WHERE r.root=j.root AND r.batch=t.batch AND r.session=?)
   ), relevant AS (
     SELECT DISTINCT run FROM latest WHERE active OR ended >= (SELECT MIN(created) FROM latest WHERE active)
       OR (NOT EXISTS (SELECT 1 FROM latest WHERE active) AND run IN (SELECT value FROM json_each(?)))

@@ -35,8 +35,8 @@ export function activityPage(db, root, run, agentId = '', owner = '', kind = 'al
         json_extract(j.route,'$.harness') agent
       FROM firsts x JOIN turns f ON f.id=x.firstId JOIN turns t ON t.agent=x.agentId JOIN agents j ON j.id=x.agentId
       WHERE f.batch=? AND (?='' OR x.agentId=?) AND (?='' OR EXISTS (
-        SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-        WHERE r.batch=t.batch AND r.root=j.root AND o.session=?))
+        SELECT 1 FROM receipts r
+        WHERE r.batch=t.batch AND r.root=j.root AND r.session=?))
     ), numbered AS (
       SELECT *,row_number() OVER (PARTITION BY agentId ORDER BY id) turn FROM visible
     ), events AS (
@@ -113,8 +113,8 @@ export function activityMessageChunk(db, root, run, agentId, owner, message, off
   const allowed = db.prepare(`SELECT 1 FROM agents j JOIN turns t ON t.agent=j.id
     WHERE j.root=? AND j.id=? AND t.id=?
       AND (SELECT batch FROM turns WHERE agent=j.id ORDER BY id LIMIT 1)=?
-      AND (?='' OR EXISTS (SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-        WHERE r.batch=t.batch AND r.root=j.root AND o.session=?))`).get(root, agentId, message.turnId, run, owner, owner);
+      AND (?='' OR EXISTS (SELECT 1 FROM receipts r
+        WHERE r.batch=t.batch AND r.root=j.root AND r.session=?))`).get(root, agentId, message.turnId, run, owner, owner);
   if (!allowed) throw Error('This activity message is unavailable.');
   let content;
   if (message.kind === 'heading')

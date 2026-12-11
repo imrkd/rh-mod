@@ -6,21 +6,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { asyncTransaction, parseJson as json, transaction } from './database.mjs';
 import { findAgent, insertAgent, setAgentTaskSummary } from './agent-store.mjs';
 import {
-  claimInlineQuestion,
   countAgentTurns,
   failQueuedBatch,
   getLatestTurn,
   insertQueuedTurn,
-  isTerminalState as terminal,
 } from './turn-store.mjs';
 import {
   deleteRunOwner,
   getLaunchReceipt,
   getReceipt,
   insertReceipt,
-  insertRunBase,
   isClearedReceipt,
-  markChatReturnInline,
 } from './receipt-store.mjs';
 import { getStoredSpace } from './worktree-store.mjs';
 import { discardedAgent, projectLock, reportCleanup, tidy, tidyMergedProject, tidyProject, worktreeBusy, worktreeLock } from './agent-worktree.mjs';
@@ -28,7 +24,7 @@ import { followupSessionRefusal, needed, requireFollowupState } from './agent-el
 import { agentView, batchAgents, waitForAgents } from './agent-views.mjs';
 import { builtins, installedHarnesses } from './installed.mjs';
 import { recheckSignedOutHarness } from './model-list.mjs';
-import { isSecretQuestion, turnOwner } from './steering.mjs';
+import { turnOwner } from './steering.mjs';
 import { processStart } from './turn-lifecycle.mjs';
 import { startingPoint } from './worktrees.mjs';
 import { routeStep } from '../models.js';
@@ -191,13 +187,15 @@ async function schedule(ctx, action, input, project = ctx.root, expectedTurn) {
         agentId = randomUUID();
         insertAgent(db, { id: agentId, root, brief: message, route });
       }
-      if (origin) insertRunBase(db, batch, origin);
       const createdAt = now();
-      insertQueuedTurn(db, { agentId, batch, input: message, at: createdAt });
+      insertQueuedTurn(db, {
+        agentId, batch, input: message, at: createdAt,
+        returnState: input.session && input.returnToChat ? 'pending' : null,
+      });
       insertReceipt(db, {
         project, requestId, digest, batch,
-        session: input.session, returnToChat: input.returnToChat, at: createdAt,
-        ownerPid, ownerStart,
+        session: input.session, at: createdAt,
+        ownerPid, ownerStart, origin,
       });
       return batch;
     };
@@ -293,21 +291,7 @@ export async function submit(ctx, action, input, expectedTurn) {
     throw Error('The history for that request was cleared.');
   const project = action === 'followup' ? findAgent(db, root, input.agentId, input.session).root : root;
   const batch = await schedule(ctx, action, input, project, expectedTurn);
-  await tidyProject(ctx, project, [], 0).catch(reportCleanup('tidyProject'));
+  await tidyProject(ctx, project, 0).catch(reportCleanup('tidyProject'));
   await tidyMergedProject(ctx, project).catch(reportCleanup('tidyMergedProject'));
-  const agents = await waitForAgents(ctx, () => batchAgents(ctx, batch, true, input.session, input.latestOnly === true), input.waitMs, project);
-  return finishInline(db, batch, input, agents, project);
-}
-
-function finishInline(db, batch, input, agents, project) {
-  if (input.inlineResult && input.session) {
-    for (const agent of agents) {
-      if (!agent.question || isSecretQuestion(agent.question)) continue;
-      if (!claimInlineQuestion(db, agent.question.id, agent.turnId)) delete agent.question;
-    }
-  }
-  if (input.inlineResult && input.session && agents.every((agent) => agent.ended && terminal(agent.state))) {
-    markChatReturnInline(db, batch, project, input.session);
-  }
-  return agents;
+  return waitForAgents(ctx, () => batchAgents(ctx, batch, true, input.session, input.latestOnly === true), input.waitMs, project);
 }

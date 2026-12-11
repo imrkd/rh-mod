@@ -10,10 +10,6 @@ import { recordOversized } from './oversized-output.mjs';
 import { beforePrompt } from './harness-deadline.mjs';
 
 export async function runHarness(route, request, events, signal) {
-  return runRoute(route, request, events, signal);
-}
-
-async function runRoute(route, request, events, signal) {
   if (route.adapter === 'Claude') {
     if (!request.profileDir) throw Error('Verify this Claude profile before starting an agent.');
     return runClaude(route, request, events, signal, request.profileDir);
