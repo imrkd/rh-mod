@@ -10,7 +10,7 @@ import { carrier } from './run-reading.js';
 import { agentModelDisplayName } from '../models.js';
 import { agentTask } from './agent-row.js';
 import { agentPhase, phaseLabel, phaseGlyph, plural } from './agent-outcome.js';
-import { notePersonStop } from './person-stops.js';
+import { notePersonAction } from './person-actions.js';
 import { PANE, S, setNotice } from './state.js';
 import { earlierAgentActivity, sessionAction, refresh, updateAgentView } from './pane-data.js';
 import { act, consumeFocus, markAgentFollowUpSent, navigate, openAgents, reviewPermission, toggleAgentReply, toggleAgentSteps } from './pane-navigation.js';
@@ -337,6 +337,7 @@ async function sendAnswer($, view) {
   if (secret) S.agentDraft.answers = {};
   // Secret answers bypass answer_agent and SQLite, going straight to the runner's in-memory channel.
   await sessionAction($, secret ? 'answer-secret' : 'answer-agent', { question: view.question.id, answers });
+  await notePersonAction($, view, 'Answered a question from', secret ? 'a secret answer, not shown' : answers.map(item => item.answer).join(' · '));
   S.agentDraft.answers = {};
   consumeFocus('answer-0');
   await refresh($);
@@ -347,6 +348,7 @@ async function sendSteer($, view) {
   if (!message) throw Error('Write what the agent should change.');
   const receipt = await sessionAction($, 'steer', { agentId: view.id, message });
   S.agentDraft.steer = '';
+  if (receipt.state !== 'inactive') await notePersonAction($, view, 'Steered', message);
   if (receipt.state === 'inactive') await refresh($);
   setNotice(receipt.state === 'accepted' ? 'Sent to ' + view.carrier + '.'
     : receipt.state === 'inactive' ? 'The turn had already finished. Send a follow-up instead.'
@@ -356,6 +358,7 @@ async function sendFollowUp($, view) {
   const message = S.agentDraft.followUp.trim();
   if (!message) throw Error('Enter a follow-up.');
   await followUpAgent($,view.id,message);
+  await notePersonAction($, view, 'Sent a follow-up to', message);
   markAgentFollowUpSent(view.id);
   await updateAgentView($);
 }
@@ -382,8 +385,8 @@ async function toggleLogMessage($, selected, entry) {
   selected.expanded.add(entry.id);
 }
 async function stopAgent($, view) {
-  notePersonStop(view.id);
   await sessionAction($, 'stop', { agentId: view.id });
+  await notePersonAction($, view, 'Stopped');
   await refresh($);
 }
 

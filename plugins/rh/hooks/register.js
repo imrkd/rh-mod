@@ -10,6 +10,7 @@ import { drawAgentUse } from './agent-use.js';
 import { registerAgentTypes } from './agent-types.js';
 import { focusedPaneElement, setAgentScrollFollow, setFocusedPaneElement } from './pane-navigation.js';
 import { catchFinishNotice, finishNotice } from './finish-notices.js';
+import { withPersonActions } from './person-actions.js';
 import { interceptAgent } from './agent-launch.js';
 import { registerBashTidy } from './bash-tidy.js';
 import { transcriptRows } from './agent-transcript.js';
@@ -39,7 +40,8 @@ export function register(on) {
   interceptAgent(on);
   registerBashTidy(on);
   on('prompt.compose', composePrompt);
-  on('prompt.submit', ($, e, next) => finishNotice($, e, next) ?? next(e)).catch(catchFinishNotice);
+  on('prompt.submit', ($, e, next) =>
+    withPersonActions($, e, e => finishNotice($, e, next) ?? next(e))).catch(catchFinishNotice);
   on('session.end', async ($, e, next) => {
     await endSession($, e.sessionId);
     return next(e);

@@ -5,7 +5,6 @@ import { redraw } from './state.js';
 import { forgetReturn, ownNativeReturn, returnFindings } from './work-returns.js';
 import { watchNativeReport } from './finish-notices.js';
 import { holdStep } from './agent-transcript.js';
-import { carryPersonStop } from './person-stops.js';
 import {
   deferredReport, deliveryFor, getFailure, getTask, hasOpeningTasks, hasTask,
   isDelegatedId, keepForMonitor, loadTask, logNative, matchesRun, missingReceipt,
@@ -192,7 +191,6 @@ export function registerNativeReportHooks(on) {
       if (state === 'stopped') {
         // The engine owns the stopped status, even if its abort has not
         // reached this dispatch by the time the tool answers.
-        carryPersonStop(task.agentId, e.agentId);
         const stopped = await $.tool.call({tool:'TaskStop', task_id:e.agentId});
         await logNative($, 'TaskStop for ' + e.agentId + ' answered; step aborted=' + next.signal.aborted);
         if (next.signal.aborted || (!stopped.deny && !stopped.isError)) return emptyStep(e);

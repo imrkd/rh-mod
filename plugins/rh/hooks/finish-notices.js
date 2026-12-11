@@ -1,7 +1,6 @@
 // A Monitor event or native agent report can be emitted well before the conversation
 // dequeues it. Only its matching prompt, Monitor failure, or session end settles it.
 import { gateway } from './gateway.js';
-import { personStopContext, takePersonStopNotice } from './person-stops.js';
 
 const pending = new Map();
 const monitors = new Map();
@@ -43,8 +42,6 @@ export function finishNotice($, e, next) {
   if (!isTaskNotice(e)) return;
   const marker = markerOf(e.text);
   const taskId = e.text.match(/\n<task-id>([^<\n]+)<\/task-id>/)?.[1];
-  const personStop = Boolean(taskId) && takePersonStopNotice(taskId);
-  if (personStop) e = {...e, context:[...(e.context || []), personStopContext]};
   const notice = pending.get(marker);
   if (notice && taskId && (!notice.taskId || notice.taskId === taskId)) {
     pending.delete(marker);
@@ -67,7 +64,6 @@ export function finishNotice($, e, next) {
     if (!queued.length) nativeReports.delete(taskId);
     return deliverNativeReport($, e, next, entry);
   }
-  if (personStop) return next(e);
 }
 
 export function catchFinishNotice($, e, next) {

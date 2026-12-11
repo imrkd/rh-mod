@@ -1,3 +1,4 @@
+import { forgetPersonActions } from './person-actions.js';
 import { resetHostSession } from './host-session.js';
 import { forgetReturns, resetWorkReturns, restoreReturns } from './work-returns.js';
 import { forgetFinishNotices } from './finish-notices.js';
@@ -41,6 +42,7 @@ export async function startSession($) {
   resetAgentLaunches();
   resetBashTidy();
   resetAgentSubmission();
+  forgetPersonActions();
   await Promise.all([forgetFinishNotices($), resetNativeTasks($)]);
   await $.command.register({
     name: 'rh',
@@ -70,6 +72,7 @@ export async function endSession($, session) {
   resetAgentLaunches(session);
   resetBashTidy();
   resetAgentSubmission(session);
+  forgetPersonActions(session);
   await Promise.all([forgetFinishNotices($, session), resetNativeTasks($, session)]);
   await endSessionAllowance($);
 }
