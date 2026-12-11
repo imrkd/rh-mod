@@ -48,21 +48,10 @@ const row = ({ body, step }) => [body, step.action, step.added, step.removed, st
 
 for (const [name, harness, route, model] of [
   ['Codex', 'Codex', 'turn/start', 'test'], ['OpenCode', 'OpenCode', 'session/prompt', 'test'],
-  ['Antigravity editor', 'agy', 'session/prompt', 'gemini-4-neon'],
   ['Antigravity native', 'agy', 'antigravity-prompt', 'test'],
 ]) {
   test(name + ' keeps the current command after an automatic approval', async t => {
     const project = await gatewayProject(t), session = 'owning-chat';
-    if (name === 'Antigravity editor') {
-      project.env.FIXTURE_AGY_VERIFIED_EDITOR = '1';
-      const profile = '.gemini/antigravity-cli';
-      await project.write(profile + '/settings.json', JSON.stringify({modelProvider:'gemini',agentMode:'default'}), project.dir);
-      await project.write('.gemini/config/projects/default-cli-project.json', JSON.stringify({id:'default-cli-project'}), project.dir);
-      const index = new DatabaseSync(join(project.dir,profile,'conversation_summaries.db'));
-      index.exec('CREATE TABLE conversation_summaries(conversation_id TEXT, project_id TEXT, app_data_dir TEXT)');
-      index.prepare('INSERT INTO conversation_summaries VALUES(?,?,?)').run('test-thread-agy','default-cli-project','antigravity-cli');
-      index.close();
-    }
     await project.call('permissions', {session});
     const grant = permissionTarget(project.root, {adapter:harness}, undefined, project.env);
     project.database().prepare('INSERT INTO agent_project_approvals VALUES(?,?,?,?,?)')

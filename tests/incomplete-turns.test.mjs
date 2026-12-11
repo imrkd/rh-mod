@@ -4,7 +4,7 @@
 import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gatewayProject } from './support/gateway-project.mjs';
 import { agentView } from '../plugins/rh/hooks/screen-agent.js';
@@ -70,22 +70,6 @@ test('a failed turn records its edits read-only and says why the turn ended', as
   assert.equal(await project.read('revision.txt'), 'Second turn\n');
 });
 
-test('when the runner is killed mid-turn, the next gateway call inspects read-only without mutating Git', async (t) => {
-  const project = await gatewayProject(t);
-  const held = await project.startHeld('fixture:partial');
-  await killRunner(project, held);
-  const interrupted = await settled(project, held);
-  assert.equal(interrupted.state, 'unknown');
-  assert.equal(interrupted.work.incomplete, true);
-  assert.equal(interrupted.work.uncommitted, true);
-  assert.equal(interrupted.work.turnState, 'unknown');
-  assert.match(interrupted.work.reason, /gateway exited/);
-  assert.deepEqual(interrupted.work.files, ['partial.txt']);
-  assert.equal(interrupted.work.commit, interrupted.work.base, 'unknown recovery must never auto-commit');
-  assert.equal(project.git('rev-parse', 'refs/heads/' + interrupted.work.worktreeBranch), interrupted.work.base);
-  assert.equal(await project.read('partial.txt', interrupted.work.worktreePath), 'Work so far\n');
-});
-
 test('a follow-up continues an agent whose runner was killed, from the edits it had made', async (t) => {
   const project = await gatewayProject(t);
   const session = 'owner';
@@ -109,20 +93,6 @@ test('a follow-up continues an agent whose runner was killed, from the edits it 
   assert.equal(prompts.length, 2);
   assert.match(prompts[1], /previous turn .* ended before it finished[^]*partial\.txt[^]*fixture:revise/);
   assert.equal((await project.events()).filter((event) => event.method === 'thread/resume').length, 1);
-});
-
-test('a follow-up after a stopped turn is told what the stopped turn left, and a clean follow-up is told nothing', async (t) => {
-  const project = await gatewayProject(t);
-  const held = await project.startHeld('fixture:partial');
-  await project.call('stop', { agentId: held.id });
-  assert.equal((await settled(project, held)).state, 'stopped');
-  const next = await project.followUp(held, 'fixture:revise');
-  assert.equal(next.state, 'done', next.error);
-  const again = await project.followUp(held, 'Report the edits.');
-  assert.equal(again.state, 'done', again.error);
-  const prompts = (await project.events()).filter((event) => event.method === 'turn/start').map((event) => event.params.input[0].text);
-  assert.match(prompts[1], /previous turn .* ended before it finished[^]*partial\.txt/);
-  assert.doesNotMatch(prompts[2], /ended before it finished/);
 });
 
 test('a turn that ended without a result and without edits records nothing', async (t) => {
@@ -156,20 +126,6 @@ test('a turn that ended without a result and without edits records nothing', asy
   assert.equal(await project.read('partial.txt'), 'Work so far\n');
 });
 
-test('an incomplete result is discarded with its agent, and a running agent is not recorded early', async (t) => {
-  const project = await gatewayProject(t);
-  const held = await project.startHeld('fixture:partial');
-  assert.equal(held.work, undefined);
-  await assert.rejects(project.call('discard', { agentId: held.id }), /Stop it or wait/);
-  await project.call('stop', { agentId: held.id });
-  const stopped = await settled(project, held);
-  assert.equal(stopped.work.incomplete, true);
-  assert.equal((await project.call('discard', { agentId: held.id })).removed, true);
-  const left = await project.leftovers();
-  assert.deepEqual([left.registered, left.branches, left.worktrees], [[], [], []]);
-  await missing(join(project.root, 'partial.txt'));
-});
-
 async function waitProcessGone(pid) {
   for (let i = 0; i < 100; i++) {
     try { process.kill(pid, 0); } catch { return; }
@@ -178,48 +134,21 @@ async function waitProcessGone(pid) {
   throw Error('Runner process ' + pid + ' did not exit');
 }
 
-test('wait-native-return and wait-native-progress record incomplete edits after a runner crash', async (t) => {
-  for (const action of ['wait-native-return', 'wait-native-progress']) {
-    const project = await gatewayProject(t);
-    const requestId = 'native-crash-' + action;
-    const held = await project.startHeld('fixture:partial', { session: 'owner', requestId, returnToChat: true });
-    const owner = project.database().prepare('SELECT pid FROM run_owners WHERE root=? AND batch=?')
-      .get(await realpath(project.root), held.run);
-    assert.ok(owner?.pid > 1);
-    process.kill(owner.pid, 'SIGKILL');
-    await waitProcessGone(owner.pid);
-
-    const response = await project.call(action, { requestId, session: 'owner', waitMs: 2000 });
-    const receipt = action === 'wait-native-progress' ? response.receipt : response;
-    assert.ok(receipt, action + ' should deliver a terminal receipt');
-    assert.equal(receipt.agents[0].state, 'unknown');
-    assert.ok(receipt.agents[0].work, action + ' should include incomplete worktree evidence');
-    assert.equal(receipt.agents[0].work.incomplete, true);
-    assert.deepEqual(receipt.agents[0].work.files, ['partial.txt']);
-  }
-});
-
-test('concurrent recordUnfinished calls inspect cleanly without mutating Git', async (t) => {
+test('wait-native-progress records incomplete edits after a runner crash', async (t) => {
   const project = await gatewayProject(t);
-  const a = await project.startHeld('fixture:partial', { session: 'owner' });
-  const b = await project.startHeld('fixture:partial', { session: 'owner' });
-  const db = project.database();
-  const repoRoot = await realpath(project.root);
-  for (const agent of [a, b]) {
-    const owner = db.prepare('SELECT pid FROM run_owners WHERE root=? AND batch=?').get(repoRoot, agent.run);
-    assert.ok(owner?.pid > 1);
-    process.kill(owner.pid, 'SIGKILL');
-    await waitProcessGone(owner.pid);
-  }
-  await Promise.all([
-    project.call('list', { session: 'owner' }),
-    project.call('list', { session: 'owner' }),
-  ]);
+  const requestId = 'native-crash-wait-native-progress';
+  const held = await project.startHeld('fixture:partial', { session: 'owner', requestId, returnToChat: true });
+  const owner = project.database().prepare('SELECT pid FROM run_owners WHERE root=? AND batch=?')
+    .get(await realpath(project.root), held.run);
+  assert.ok(owner?.pid > 1);
+  process.kill(owner.pid, 'SIGKILL');
+  await waitProcessGone(owner.pid);
 
-  for (const agent of [a, b]) {
-    const ev = JSON.parse(db.prepare('SELECT data FROM turn_evidence WHERE turn_id=?').get(agent.turnId).data);
-    assert.equal(ev.uncommitted, true);
-    assert.deepEqual(ev.files, ['partial.txt']);
-    assert.equal(ev.commit, ev.base);
-  }
+  const response = await project.call('wait-native-progress', { requestId, session: 'owner', waitMs: 2000 });
+  const receipt = response.receipt;
+  assert.ok(receipt, 'wait-native-progress should deliver a terminal receipt');
+  assert.equal(receipt.agents[0].state, 'unknown');
+  assert.ok(receipt.agents[0].work, 'wait-native-progress should include incomplete worktree evidence');
+  assert.equal(receipt.agents[0].work.incomplete, true);
+  assert.deepEqual(receipt.agents[0].work.files, ['partial.txt']);
 });

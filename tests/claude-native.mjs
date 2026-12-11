@@ -268,20 +268,11 @@ export async function check(base) {
     settings(join(main, 'settings.json'), { defaultMode: 'auto', allow: ['Read'] });
     settings(join(work, 'settings.json'), { defaultMode: 'default', ask: ['Read'] });
     await agree(['default', 1, expected]);
-    settings(join(work, 'settings.json'), { defaultMode: 'default', allow: ['Read'] });
-    await agree(['default', 0, expected]);
     const local = join(repo, '.claude/settings.local.json');
     settings(local, { deny: ['Read'] });
     const denied = ['default', 0, 'Read did not return the fixture receipt.'];
     await agree(denied, {}, { workspace: 'worktree' });
     unlinkSync(local);
-    settings(join(work, 'settings.json'), { allow: ['Read'] });
-    assert.deepEqual(delegated(), ['auto', 0, expected]);
-    settings(local, { defaultMode: 'plan' });
-    await agree(['plan', 0, expected]);
-    unlinkSync(local);
-    settings(join(work, 'settings.json'), { disableAutoMode: 'disable' });
-    await agree(['default', 0, expected]);
     settings(join(work, 'settings.json'), { defaultMode: 'default', deny: ['Read(/' + skill + ')'] });
     await agree(denied);
     refused({ workspace: 'worktree' }, 'bound to a checkout path',

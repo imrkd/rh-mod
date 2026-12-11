@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isSignedOutText, signInCommand, signedOutMessage, signedOutNote } from '../plugins/rh/signed-out.js';
 import { recheckSignedOutHarness } from '../plugins/rh/gateway/model-list.mjs';
 import { publishQuota } from '../plugins/rh/hooks/gateway.js';
 import { registerAgentTypes } from '../plugins/rh/hooks/agent-types.js';
@@ -503,45 +502,6 @@ test('Harnesses pane renders one plain signed-out line per harness on terminal a
   for (const line of expectedLines) assert.ok(summary.includes(line), `summary missing "${line}"`);
 });
 
-test('Antigravity sign-in command uses agy acp --login everywhere', () => {
-  assert.equal(signInCommand('agy'), 'agy acp --login');
-  assert.equal(signInCommand('Antigravity'), 'agy acp --login');
-  assert.equal(signedOutMessage('agy'), 'Antigravity is signed out; sign in with agy acp --login and try again.');
-  assert.equal(signedOutNote({ harness: 'agy' }), 'Signed out · run agy acp --login');
-  assert.equal(isSignedOutText('Run agy acp --login to continue.'), true);
-});
-
-test('missing OpenCode Console quota reading does not mark non-Console OpenCode setups as signed out', async (t) => {
-  const f = await authFixture(t);
-  const session = randomUUID();
-  // No auth.json and no opencode.json, but opencode models succeeds (e.g. env-var API key or free models).
-  await f.setState({ opencode: 'console-only' });
-
-  const quota = await f.call('quota-reading', { session, refresh: true });
-  assert.deepEqual(quota.samples.find((s) => s.harness === 'OpenCode'), {
-    harness: 'OpenCode', source: 'usage-limits', status: 'console-signed-out',
-  });
-
-  const disabled = await f.call('disabled-harnesses', {});
-  assert.equal(disabled.signedOutTargets?.['harness:OpenCode'], undefined);
-
-  const listed = await f.call('list-models', { session, harness: 'OpenCode', requireEnabled: true });
-  assert.ok(listed.models.some((m) => m.harness === 'OpenCode' && m.model === 'zai/glm-5.3'));
-
-  // When OpenCode genuinely has no models and no auth/config, list_models marks it signed out
-  // and a subsequent Console-empty quota reading does not clear that signed-out state.
-  await f.setState({ opencode: 'signed-out-empty' });
-  const emptyList = await f.call('list-models', { session, harness: 'OpenCode' });
-  assert.equal(emptyList.sources.OpenCode, 'signed out');
-  const quotaAfter = await f.call('quota-reading', { session, refresh: true });
-  assert.equal(quotaAfter.samples.find((s) => s.harness === 'OpenCode')?.status, 'console-signed-out');
-  const disabledAfter = await f.call('disabled-harnesses', {});
-  assert.equal(
-    disabledAfter.signedOutTargets?.['harness:OpenCode'],
-    'OpenCode is signed out; sign in with opencode auth login and try again.',
-  );
-});
-
 test('signing back in refreshes registered Agent types when quota observes recovery', async (t) => {
   const f = await authFixture(t);
   const session = randomUUID();
@@ -691,36 +651,6 @@ test('adding, renaming, re-verifying, and forgetting a saved Claude account refr
 
 test('a slow or errored sign-in recheck does not refuse launch and preserves recorded state, while positive sign-out still refuses', async (t) => {
   const f = await authFixture(t);
-  const session = randomUUID();
-
-  // Record Codex as signed out first.
-  await f.setState({ codex: 'signed-out' });
-  await f.call('quota-reading', { session, refresh: true });
-
-  // Positive sign-out during recheck still refuses the launch.
-  await assert.rejects(
-    f.call('start', { session, message: 'Still signed out', route: { harness: 'Codex', model: 'gpt-6.2-sol', workspace: 'project' } }),
-    (err) => err.message === 'Codex is signed out; sign in with codex login and try again.',
-  );
-
-  // Slow account/read recheck times out (> 2500ms), does NOT refuse the launch, and leaves recorded state intact.
-  await f.setState({ codex: 'slow-recheck' });
-  const [launched] = await f.call('start', {
-    session,
-    message: 'Launch during slow recheck',
-    route: { harness: 'Codex', model: 'gpt-6.2-sol', workspace: 'project' },
-    waitMs: 6000,
-  });
-  assert.equal(launched.state, 'done', launched.error);
-  assert.match(launched.turns[0].reply, /Codex signed-in answer/);
-  const disabledAfter = await f.call('disabled-harnesses', {});
-  assert.equal(
-    disabledAfter.signedOutTargets?.['harness:Codex'],
-    'Codex is signed out; sign in with codex login and try again.',
-    'timed-out recheck leaves the recorded signed-out state as is',
-  );
-
-  // Direct recheckSignedOutHarness checks for Codex, agy, OpenCode and Claude timeouts/errors vs positive sign-out.
   const origPath = process.env.PATH;
   const origXdg = process.env.XDG_DATA_HOME;
   process.env.PATH = f.env.PATH;

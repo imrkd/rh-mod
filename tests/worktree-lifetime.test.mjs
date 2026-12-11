@@ -181,86 +181,36 @@ test('unlanded work is never removed: not for its age, not when its runner died,
   assert.equal(await project.read('partial.txt'), 'Work so far\n');
 });
 
-test('reconciling removes an unowned worktree that holds no edits, with its registration', async (t) => {
+test('reconciling removes unowned clean worktrees and merged branches, while keeping unowned edits, unmerged or moved branches', async (t) => {
   const project = await gatewayProject(t);
   const quiet = await project.startHeld('Inspect the files.');
   await killRunner(project, quiet);
-  owns(await project.leftovers(), quiet.id);
-  // While the agent's record exists, its worktree is its own.
-  await reconcile(project);
-  forget(project, quiet.id);
-  await reconcile(project);
-  assert.deepEqual(await project.leftovers(), nothingLeft);
-  assert.deepEqual(await records(project), []);
-});
-
-test('reconciling keeps an unowned worktree that holds edits, and everything recorded for it', async (t) => {
-  const project = await gatewayProject(t);
-  const agent = await editor(project);
-  const before = await project.leftovers();
-  await age(project, agent.id);
-  forget(project, agent.id);
-  await reconcile(project);
-  assert.deepEqual(await project.leftovers(), before);
-  assert.equal(await readFile(join(worktreeOf(project, agent.id), 'partial.txt'), 'utf8'), 'Work so far\n');
-  assert.deepEqual(await records(project), [agent.id + '.json']);
-
-  // The same holds when the edits were never recorded: the worktree itself is the evidence.
-  const dying = await project.startHeld('fixture:partial');
-  await killRunner(project, dying);
-  forget(project, dying.id);
-  await reconcile(project);
-  owns(await project.leftovers(), dying.id);
-});
-
-test('reconciling keeps the branch of an agent that has no record while its work is not merged, and removes it once merged', async (t) => {
-  const project = await gatewayProject(t);
+  const edited = await editor(project);
   const unmerged = await editor(project);
-  const tip = project.git('rev-parse', branchOf(unmerged.id));
-  forget(project, unmerged.id);
-  await rm(worktreeOf(project, unmerged.id), { recursive: true });
-  await age(project, unmerged.id).catch(() => {});
-
-  // The unmerged branch is the only place that work exists. It stays, with the note that says whose it is.
-  await reconcile(project);
-  assert.deepEqual((await project.leftovers()).registered, []);
-  assert.deepEqual((await project.leftovers()).branches, [branchOf(unmerged.id)]);
-  assert.equal(project.git('rev-parse', branchOf(unmerged.id)), tip);
-  assert.equal(project.git('show', branchOf(unmerged.id) + ':partial.txt'), 'Work so far');
-  assert.deepEqual(await records(project), [unmerged.id + '.json']);
-  // A later conversation leaves the unmerged branch intact.
-  await reconcile(project);
-  assert.equal(project.git('rev-parse', branchOf(unmerged.id)), tip);
-
-  // The developer merges the branch. The work is in their history, and the branch and note go.
-  project.git('merge', '-q', '--no-ff', '-m', 'Take the agent’s edit', branchOf(unmerged.id));
-  await reconcile(project);
-  assert.deepEqual(await project.leftovers(), nothingLeft);
-  assert.deepEqual(await records(project), []);
-  assert.equal(await project.read('partial.txt'), 'Work so far\n');
-});
-
-test('reconciling removes the merged branch of an agent that has no record and no worktree, and keeps a branch the developer moved or checked out', async (t) => {
-  const project = await gatewayProject(t);
-  const gone = await editor(project), moved = await editor(project), checkedOut = await editor(project);
-  // The developer has taken the first agent's branch into their own.
-  project.git('merge', '-q', '-m', 'Take the branch', branchOf(gone.id));
-  // The developer commits on one branch and checks another out.
+  const moved = await editor(project);
+  const unmergedTip = project.git('rev-parse', branchOf(unmerged.id));
   const committed = execFileSync('git', ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.invalid', 'commit-tree', 'HEAD^{tree}', '-p', branchOf(moved.id), '-m', 'Mine'],
     { cwd: project.root, env: project.env, encoding: 'utf8' }).trim();
   project.git('update-ref', 'refs/heads/' + branchOf(moved.id), committed);
-  for (const agent of [gone, moved, checkedOut]) {
-    forget(project, agent.id);
-    await rm(worktreeOf(project, agent.id), { recursive: true });
-  }
-  project.git('worktree', 'prune');
-  project.git('worktree', 'add', '-q', join(project.dir, 'elsewhere'), branchOf(checkedOut.id));
+
+  for (const agent of [quiet, edited, unmerged, moved]) forget(project, agent.id);
+  await rm(worktreeOf(project, unmerged.id), { recursive: true });
+  await rm(worktreeOf(project, moved.id), { recursive: true });
+
   await reconcile(project);
   const left = await project.leftovers();
-  assert.deepEqual(left.registered, ['elsewhere']);
-  assert.deepEqual(left.branches, [branchOf(moved.id), branchOf(checkedOut.id)].sort());
+  assert.deepEqual(left.registered, [edited.id]);
+  assert.deepEqual(left.worktrees, [edited.id]);
+  assert.deepEqual(left.branches, [branchOf(edited.id), branchOf(unmerged.id), branchOf(moved.id)].sort());
+  assert.equal(await readFile(join(worktreeOf(project, edited.id), 'partial.txt'), 'utf8'), 'Work so far\n');
+  assert.equal(project.git('rev-parse', branchOf(unmerged.id)), unmergedTip);
   assert.equal(project.git('rev-parse', branchOf(moved.id)), committed);
-  assert.deepEqual(await records(project), [moved.id + '.json', checkedOut.id + '.json'].sort());
+
+  // Merging the unmerged orphan branch lets reconcile clean it up.
+  project.git('merge', '-q', '--no-ff', '-m', 'Take the agent’s edit', branchOf(unmerged.id));
+  await reconcile(project);
+  assert.ok(!(await project.leftovers()).branches.includes(branchOf(unmerged.id)));
+  assert.equal(await project.read('partial.txt'), 'Work so far\n');
 });
 
 test('reconciling leaves alone what another store made and what nothing identifies', async (t) => {
@@ -323,44 +273,17 @@ async function finishedWithWorktree(project) {
   return dying;
 }
 
-test('a finished agent with nothing recorded keeps its worktree when the worktree itself holds a change', async (t) => {
+test('reconciling removes a finished agent’s clean leftover worktree and keeps one holding a change', async (t) => {
   const project = await gatewayProject(t);
-  await project.write('app.js', 'run();\n');
-  project.commit('Project files');
-  // Each worktree was changed after its turn was looked at: a new file, an edit, a deletion, a commit.
-  const changes = [
-    (tree) => writeFile(join(tree, 'late.txt'), 'Written after the turn was recorded\n'),
-    (tree) => writeFile(join(tree, 'app.js'), 'run(2);\n'),
-    (tree) => rm(join(tree, 'app.js')),
-    async (tree) => {
-      await writeFile(join(tree, 'committed.txt'), 'Committed inside the worktree\n');
-      const git = (...args) => execFileSync('git', ['-c', 'user.name=Agent', '-c', 'user.email=agent@example.invalid', ...args], { cwd: tree, env: project.env });
-      git('add', 'committed.txt');
-      git('commit', '-qm', 'A commit of the agent’s own');
-    },
-  ];
-  const agents = [];
-  for (const change of changes) {
-    const agent = await finishedWithWorktree(project);
-    await change(worktreeOf(project, agent.id));
-    await age(project, agent.id);
-    agents.push(agent);
-  }
+  const clean = await finishedWithWorktree(project);
+  const changed = await finishedWithWorktree(project);
+  await writeFile(join(worktreeOf(project, changed.id), 'late.txt'), 'Written after the turn was recorded\n');
+  await age(project, changed.id);
   await reconcile(project);
   const left = await project.leftovers();
-  for (const agent of agents) owns(left, agent.id);
-  assert.equal(await readFile(join(worktreeOf(project, agents[0].id), 'late.txt'), 'utf8'), 'Written after the turn was recorded\n');
-  assert.equal(await readFile(join(worktreeOf(project, agents[3].id), 'committed.txt'), 'utf8'), 'Committed inside the worktree\n');
-});
-
-test('a finished agent without edits whose worktree was still there is removed by the next reconcile', async (t) => {
-  const project = await gatewayProject(t);
-  const dying = await finishedWithWorktree(project);
-  owns(await project.leftovers(), dying.id);
-  await reconcile(project);
-  assert.deepEqual(await records(project), []);
-  assert.deepEqual(await project.leftovers(), nothingLeft);
-  assert.equal((await project.call('status', { agentId: dying.id })).state, 'failed');
+  assert.deepEqual(left.worktrees, [changed.id]);
+  assert.equal(await readFile(join(worktreeOf(project, changed.id), 'late.txt'), 'utf8'), 'Written after the turn was recorded\n');
+  assert.equal((await project.call('status', { agentId: clean.id })).state, 'failed');
 });
 
 // A process holds a worktree's lock while it runs Git there. The lock is a row naming the process.

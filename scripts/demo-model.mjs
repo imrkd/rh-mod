@@ -74,16 +74,6 @@ function parent(body) {
   const toolUse = (name, input) => ({type:'tool_use',id:'toolu_' + randomUUID().replaceAll('-',''),name,input});
   if (handoff === 'monitor-busy' && words === 'Run the foreground hold.' && recent?.name !== 'Bash')
     return toolUse('Bash',{command:'sh wait-for-return.sh',description:'Hold the foreground tool until the result is queued'});
-  if (handoff === 'watchdog' && words.includes('Describe your most recent action in 3-5 words'))
-    return reply('Checking the native fixture');
-  if (handoff === 'watchdog' && words === 'Start the native helper after the watchdog.') {
-    return toolUse('Agent',{subagent_type:'general-purpose', prompt:'Run the native summary control.',
-      description:'Native helper summary control', run_in_background:true});
-  }
-  if (handoff === 'watchdog' && history.some(m => m.role === 'user' && strip(text(m)) === 'Run the native summary control.')) {
-    if (result) return reply('Native helper summary control finished.');
-    return toolUse('Bash',{command:'node native-summary-activity.mjs',description:'Read and check the native fixture'});
-  }
   const launches = new Map(calls.filter(c => c.name === 'Agent').map(c => [c.id, c.input.subagent_type]));
   const taskId = history.flatMap(blocks).filter(b => b.type === 'tool_result' &&
       launches.get(b.tool_use_id)?.startsWith('rh:'))
@@ -91,7 +81,8 @@ function parent(body) {
   const gatewayId = history.map(text).join('\n').match(/rh-mod agent ID[^:\n]*:\s*([\da-f-]+)/i)?.[1] ||
     history.map(m => returnedAgents(text(m))?.[0]?.agent_id).find(Boolean);
   if (handoff) {
-    const instruction = recent?.name === 'ToolSearch' ? history.filter(m => m.role === 'user').flatMap(blocks)
+    const searchingNative = recent?.name === 'ToolSearch' && /^select:(SendMessage|TaskStop)$/.test(recent.input?.query || '');
+    const instruction = searchingNative ? history.filter(m => m.role === 'user').flatMap(blocks)
       .findLast(b => b.type === 'text' && /^(Send a native follow-up|Correct the native task|Stop the native task)\./.test(b.text))?.text || '' : words;
     const specifiedId = instruction.match(/(?:Send a native follow-up|Correct the native task|Stop the native task)\. Task ([0-9a-f]+)\./)?.[1];
     const targetId = specifiedId || taskId;
@@ -100,7 +91,7 @@ function parent(body) {
       /^Correct the native task\./.test(instruction) ? ['SendMessage',{to:targetId,message:'Focus on the error path.'}] :
       /^Stop the native task\./.test(instruction) ? ['TaskStop',{task_id:targetId}] : null);
     const invoke = (name, input) => ({type:'tool_use',id:'toolu_' + randomUUID().replaceAll('-',''),name,input});
-    if (action && (!result || recent?.name === 'ToolSearch'))
+    if (action && (!result || searchingNative))
       return body.tools.some(t => t.name === action[0]) ? invoke(...action) : invoke('ToolSearch', {query:'select:' + action[0]});
   }
   if (context.includes('Resume the assignment you started in this conversation')) {
@@ -138,7 +129,7 @@ function parent(body) {
     const prior = prompt?.match(/^Follow up on the saved agent\. Agent ([\da-f-]+)\./);
     const call = (tool,input) => body.tools.some(t => t.name === 'mcp__rh__' + tool) ? request(tool,input)
       : toolUse('ToolSearch',{query:'select:mcp__rh__' + tool});
-    if (handoff === 'message-agent-carrier' && prior)
+    if (handoff === 'carrier' && prior)
       return call('message_agent',{agent_id:prior[1],message:'Check the other caller. fixture:steps fixture:until=' + carrierGate});
     if (handoff === 'launch-unlisted' && prompt === 'Start the exact unlisted model.') {
       if (recent?.name === 'ToolSearch' && recent.input.query === 'select:mcp__rh__launch_unlisted_agent') {
@@ -159,7 +150,18 @@ function parent(body) {
           prompt:'Review the export API. fixture:steps fixture:until=' + carrierGate,isolation:'worktree'})
       : toolUse('ToolSearch',{query:'select:mcp__rh__launch_unlisted_agent'});
   }
-  if (['question','question-card','question-stop'].includes(handoff)) {
+  const startAgent = (type, prompt, description, { effort, worktree } = {}) => ({
+    type: 'tool_use',
+    id: 'toolu_' + randomUUID().replaceAll('-', ''),
+    name: 'Agent',
+    input: { subagent_type: 'rh:' + type, prompt, description,
+      ...(effort ? { effort } : {}), ...(worktree ? { isolation: 'worktree' } : {}) },
+  });
+  if (handoff === 'question') {
+    if (!result && words === 'Ask a question to stop.')
+      return startAgent('sol', words + ' fixture:question', 'Second question');
+    if (!result && words === 'Ask a secret question.')
+      return startAgent('sol', words + ' fixture:question-secret', 'Secret question');
     const note = history.map(text).findLast(s => s.includes('An agent needs information.'));
     const question = note?.split('\n').map(decoded).find(value => value?.id && value?.questions);
     if (question) {
@@ -167,8 +169,8 @@ function parent(body) {
         question:question.id, answers:[{id:question.questions[0].id,answer:'Markdown'}],
       });
       if (!result && /^Give the agent Markdown\./.test(words)) return answer();
-      if (handoff === 'question-card') {
-        const [item] = question.questions;
+      const [item] = question.questions;
+      if (item?.options?.length) {
         if (!result && context.includes('An agent needs information.')) return toolUse('AskUserQuestion', {questions:[{
           question:`${question.agent.title} (${question.agent.harness} · ${question.agent.model}) asks: ${item.question}`,
           header:item.header, options:item.options, multiSelect:item.multiSelect,
@@ -176,6 +178,12 @@ function parent(body) {
         if (result && recent?.name === 'AskUserQuestion' && resultText(result).includes('Markdown')) return answer();
       }
     }
+  }
+  if (handoff === 'stop' && !result) {
+    if (words === 'Start native-stop agent.')
+      return startAgent('glm-5-3', 'Second stop assignment. keep waiting', 'Native stop assignment');
+    if (words === 'Start ui-stop agent.')
+      return startAgent('glm-5-3', 'Third stop assignment. keep waiting', 'UI stop assignment');
   }
   const probe = process.argv.indexOf('--delivery-probe');
   if (probe !== -1) {
@@ -206,13 +214,6 @@ function parent(body) {
     return request('stop_agent', {agent_id:gatewayId});
   if (!result && /^Send a rh-mod follow-up\./.test(words) && gatewayId)
     return request('message_agent', {agent_id:gatewayId,message:'Check the other caller.'});
-  const startAgent = (type, prompt, description, { effort, worktree } = {}) => ({
-    type: 'tool_use',
-    id: 'toolu_' + randomUUID().replaceAll('-', ''),
-    name: 'Agent',
-    input: { subagent_type: 'rh:' + type, prompt, description,
-      ...(effort ? { effort } : {}), ...(worktree ? { isolation: 'worktree' } : {}) },
-  });
   const reopen = words.match(/^Reopen the permission for agent ([a-f0-9-]+)\.$/);
   if (!result && process.env.RH_MOD_FIXTURE_PERMISSION_TARGET && reopen)
     return request('review_agent_permission', { agent_id: reopen[1] });
@@ -257,7 +258,6 @@ function parent(body) {
     if (recent?.name === 'Bash' && String(recent.input?.command || '').startsWith('git merge '))
       return reply('Agent patch applied.');
     if (recent?.name === 'Agent') {
-      if (recent.input.prompt === 'Run the native summary control.') return reply('The native helper started.');
       if (recent.input.prompt === 'Add body matching to search.mjs.')
         return reply((recent.input.subagent_type === 'rh:neon' ? 'agy' : 'OpenCode') + ' is implementing body matching.');
       const read = process.argv.indexOf('--concurrent-read');
@@ -366,14 +366,13 @@ function parent(body) {
     const alias = /\b(astra|sol|terra|neon)\b/.exec(model || '')?.[1] ||
       (model?.startsWith('glm') || model?.endsWith('/glm-5.3') ? 'glm-5-3' : '');
     const type = alias || (agent.harness + '-' + agent.model).toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const fixture = {failed:'fixture:failed-agent',permission:'fixture:permission',question:'fixture:question',
-      'question-card':'fixture:question-card','question-stop':'fixture:question','question-secret':'fixture:question-secret',
-      watchdog:'fixture:steps'}[handoff];
-    const sharedWorktree = ['worktree','worktree-rh-first','slow-worktree'].includes(handoff);
+    const fixture = {failed:'fixture:failed-agent',permission:'fixture:permission',
+      question:'fixture:question-card'}[handoff];
+    const sharedWorktree = handoff === 'worktree';
     const assignment = sharedWorktree ? 'Leave a note in your worktree.' : words;
-    const launch = startAgent(['correction','question','question-card','question-stop','question-secret','pane-steer'].includes(handoff) ? 'sol' : handoff === 'saved-claude' ? 'work-claude-sonnet' : type, assignment + (fixture ? ' ' + fixture :
-      ['gateway-stop','native-stop','native-ui-stop','pane-stop','discard-running','correction','pane-steer'].includes(handoff) ? ' keep waiting' : ''),
-      'Start assignment', {effort:agent.effort,worktree:sharedWorktree || ['worktree-reopen','discard-running'].includes(handoff)});
+    const launch = startAgent(['correction','question'].includes(handoff) ? 'sol' : handoff === 'saved-claude' ? 'work-claude-sonnet' : type, assignment + (fixture ? ' ' + fixture :
+      ['stop','discard-running','correction'].includes(handoff) ? ' keep waiting' : ''),
+      'Start assignment', {effort:agent.effort,worktree:sharedWorktree || handoff === 'discard-running'});
     if (handoff === 'parallel') return [launch,startAgent('glm-5-3','Check the other caller in parallel.','Second assignment')];
     if (handoff === 'reload-followup') return [
       startAgent('sol','Review the export API. fixture:steps fixture:reload-witness keep waiting','Start assignment'),
@@ -382,7 +381,7 @@ function parent(body) {
     if (sharedWorktree) {
       const helper = toolUse('Agent',{subagent_type:'general-purpose',prompt:assignment,
         description:'Native helper',isolation:'worktree',run_in_background:true});
-      return handoff === 'worktree' ? [helper,launch] : [launch,helper];
+      return [helper,launch];
     }
     return launch;
   }

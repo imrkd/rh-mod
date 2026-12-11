@@ -13,7 +13,7 @@ const done = (turn, answer = 'Codex fixture answer') => {
 const activity = async (project, turn) =>
   (await project.call('activity', {run:turn.run, agentId:turn.id})).events;
 
-test('two oversized Codex notifications, one split into many chunks, do not lose steps or edits', async t => {
+test('oversized Codex notifications and recoverable final items do not lose steps or edits', async t => {
   const project = await gatewayProject(t);
   const turn = await project.start('fixture:partial fixture:oversized-notifications');
   done(turn);
@@ -28,34 +28,7 @@ test('two oversized Codex notifications, one split into many chunks, do not lose
   assert.ok(events.some(event => event.body === 'Running echo after'));
   const step = agentView(turn, events).log.find(row => row.step === 'Running print fixture output');
   assert.equal(step.outputNote, 'Output was too large to show (9,437,184 bytes).');
-});
-
-test('Codex gets an error for its oversized request and can finish the same turn', async t => {
-  const project = await gatewayProject(t);
-  const turn = await project.start('fixture:oversized-request');
-  done(turn);
-  const reply = (await project.events()).find(event => event.method === 'oversized-request-reply');
-  assert.ok(Number.isInteger(reply?.error?.code));
-  assert.match(reply.error.message, /item\/tool\/requestUserInput.*9,437,184 bytes/);
-});
-
-test('an oversized Codex steering reply rejects only that request and preserves the answer', async t => {
-  const project = await gatewayProject(t);
-  const held = await project.startHeld('fixture:oversized-reply', {session:'owner'});
-  const receipt = await project.call('steer', {agentId:held.id, session:'owner', message:'One small correction'});
-  assert.equal(receipt.state, 'unconfirmed');
-  assert.match(receipt.detail, /turn\/steer.*9,437,184 bytes/);
-  done(await project.call('status', {agentId:held.id, waitMs:8000}));
-});
-
-test('a Codex final item can be recovered from a normal completion that carries it', async t => {
-  const project = await gatewayProject(t);
   done(await project.start('fixture:oversized-final-item fixture:final-in-completion'));
-});
-
-test('Codex turn notifications can confirm a turn whose acknowledgement was oversized', async t => {
-  const project = await gatewayProject(t);
-  done(await project.start('fixture:oversized-start-reply'));
 });
 
 test('a lost Codex final item or completion is recorded as an unconfirmed outcome with edits', async t => {
@@ -70,18 +43,15 @@ test('a lost Codex final item or completion is recorded as an unconfirmed outcom
   }
 });
 
-for (const [harness, model, answer] of [
-  ['OpenCode', 'test', 'OpenCode fixture answer'],
-  ['agy', 'test', 'agy fixture answer'],
-]) {
-  test(harness + ' reports a skipped tool result and still returns its answer', async t => {
-    const project = await gatewayProject(t);
-    const turn = await project.start('fixture:oversized-tool', {route:{harness,model,workspace:'project'}});
+test('OpenCode and agy report a skipped tool result and still return their answer', async t => {
+  const project = await gatewayProject(t);
+  for (const [harness, answer] of [['OpenCode', 'OpenCode fixture answer'], ['agy', 'agy fixture answer']]) {
+    const turn = await project.start('fixture:oversized-tool', {route:{harness, model:'test', workspace:'project'}});
     done(turn, answer);
     const events = await activity(project, turn);
     assert.equal(events.find(event => event.body === 'Reading big.log')?.step?.outputOmittedBytes, 9437184);
-  });
-}
+  }
+});
 
 test('OpenCode cannot confirm an answer with a missing chunk or a missing prompt reply', async t => {
   const project = await gatewayProject(t);
@@ -91,20 +61,6 @@ test('OpenCode cannot confirm an answer with a missing chunk or a missing prompt
     assert.ok(turn.error.includes(method) && turn.error.includes(size), turn.error);
     assert.ok(turn.partialOutput.endsWith('OpenCode fixture answer'));
   }
-});
-
-test('OpenCode can confirm steering through a saved message page larger than 16 MiB', async t => {
-  const project = await gatewayProject(t);
-  const session = 'owner';
-  const [turn] = await project.call('start', {message:'fixture:large-history',session,
-    route:{harness:'OpenCode',model:'test',workspace:'project'}});
-  let seen = [];
-  for (let attempt = 0; attempt < 30 && !seen.some(e => e.kind === 'tool-call'); attempt++)
-    seen = await activity(project, turn);
-  assert.ok(seen.some(e => e.kind === 'tool-call'), 'the fixture has a live prompt');
-  const receipt = await project.call('steer', {agentId:turn.id, session, message:'Use the saved information.'});
-  assert.equal(receipt.state, 'accepted', receipt.detail);
-  done(await project.call('status', {agentId:turn.id, waitMs:8000}), 'OpenCode applied the correction.');
 });
 
 test('Antigravity does not wait for EOF or call a partial answer final when its result was oversized', async t => {

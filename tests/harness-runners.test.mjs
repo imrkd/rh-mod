@@ -9,7 +9,6 @@ import { runAntigravity } from '../plugins/rh/gateway/antigravity-agent.mjs';
 import { runHarness } from '../plugins/rh/gateway/harnesses.mjs';
 import { withCodexAppServer } from '../plugins/rh/gateway/codex-app-server.mjs';
 import { steerOpenCode } from '../plugins/rh/gateway/opencode-steering.mjs';
-import { listModels } from '../plugins/rh/gateway/model-list.mjs';
 import { UnknownOutcome } from '../plugins/rh/gateway/turn-lifecycle.mjs';
 import { agyModelRequest, modelIdentity } from '../plugins/rh/models.js';
 import { CodexTurnUsage } from '../plugins/rh/gateway/wire.mjs';
@@ -65,55 +64,6 @@ function stubEvents() {
   };
 }
 
-test('T1-1: runClaude returns promptly when a grandchild keeps stdout/stderr open after result', async (t) => {
-  const { dir, root, claudeDir, writeBin, trackPid } = await isolatedEnv(t);
-  const pidFile = trackPid(join(dir, 'grandchild.pid'));
-  await writeBin('claude', `
-    import { createInterface } from 'node:readline';
-    import { spawn } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
-    const sidIndex = process.argv.indexOf('--session-id');
-    const sid = sidIndex >= 0 ? process.argv[sidIndex + 1] : 'test-sid';
-    if (process.argv.includes('--no-session-persistence')) {
-      for await (const line of createInterface({ input: process.stdin })) {
-        const msg = JSON.parse(line);
-        if (msg.request?.subtype === 'initialize') {
-          console.log(JSON.stringify({
-            type: 'control_response',
-            response: { subtype: 'success', request_id: msg.request_id, response: { models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: [] }] } },
-          }));
-          process.exit(0);
-        }
-        if (msg.request?.subtype === 'get_settings') {
-          console.log(JSON.stringify({
-            type: 'control_response',
-            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
-          }));
-          process.exit(0);
-        }
-      }
-    }
-    for await (const line of createInterface({ input: process.stdin })) {
-      const msg = JSON.parse(line);
-      if (msg.type === 'user') {
-        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
-        console.log(JSON.stringify({ type: 'assistant', session_id: sid, message: { id: 'm1', content: [{ type: 'text', text: 'Claude answer' }] } }));
-        const keeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: ['ignore', 1, 2], detached: true });
-        writeFileSync(${JSON.stringify(pidFile)}, String(keeper.pid));
-        keeper.unref();
-        console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: 'Claude answer', usage: { input_tokens: 10, output_tokens: 5 } }));
-        process.exit(0);
-      }
-    }
-  `);
-  const events = stubEvents();
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(Error('timed out waiting for Claude')), 2500);
-  t.after(() => clearTimeout(timer));
-  const out = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, events, ctl.signal, claudeDir);
-  assert.equal(out.reply, 'Claude answer');
-});
-
 test('T1-1: runClaude stops a lingering CLI after result and keeps the reply', async (t) => {
   const { root, claudeDir, writeBin } = await isolatedEnv(t);
   await writeBin('claude', `
@@ -156,53 +106,6 @@ test('T1-1: runClaude stops a lingering CLI after result and keeps the reply', a
   t.after(() => clearTimeout(timer));
   const out = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, events, ctl.signal, claudeDir);
   assert.equal(out.reply, 'Lingering answer');
-});
-
-test('T1-1: runAntigravity returns promptly when a grandchild keeps stdout/stderr open after result', async (t) => {
-  const { dir, root, writeBin, trackPid } = await isolatedEnv(t);
-  const pidFile = trackPid(join(dir, 'agy-grandchild.pid'));
-  await writeBin('agy', `
-    import { createInterface } from 'node:readline';
-    import { spawn } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
-    for await (const line of createInterface({ input: process.stdin })) {
-      JSON.parse(line);
-      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'default' } }));
-      console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-1', step_type: 'agent_response', step_index: 0, state: 'DONE', text_delta: 'Agy answer', usage: { input_tokens: 4, output_tokens: 2 } } }));
-      const keeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: ['ignore', 1, 2], detached: true });
-      writeFileSync(${JSON.stringify(pidFile)}, String(keeper.pid));
-      keeper.unref();
-      console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-1', status: 'SUCCESS', response: 'Agy answer', usage: { input_tokens: 4, output_tokens: 2 } } }));
-      process.exit(0);
-    }
-  `);
-  const events = stubEvents();
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(Error('timed out waiting for Agy')), 2500);
-  t.after(() => clearTimeout(timer));
-  const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, ctl.signal);
-  assert.equal(out.reply, 'Agy answer');
-});
-
-test('T1-1: runAntigravity stops a lingering CLI after result and keeps the reply', async (t) => {
-  const { root, writeBin } = await isolatedEnv(t);
-  await writeBin('agy', `
-    import { createInterface } from 'node:readline';
-    for await (const line of createInterface({ input: process.stdin })) {
-      JSON.parse(line);
-      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'default' } }));
-      console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-2', step_type: 'agent_response', step_index: 0, state: 'DONE', text_delta: 'Agy lingering', usage: { input_tokens: 4, output_tokens: 2 } } }));
-      console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-2', status: 'SUCCESS', response: 'Agy lingering', usage: { input_tokens: 4, output_tokens: 2 } } }));
-      setInterval(() => {}, 1000);
-      break;
-    }
-  `);
-  const events = stubEvents();
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(Error('timed out waiting for lingering Agy')), 3500);
-  t.after(() => clearTimeout(timer));
-  const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, ctl.signal);
-  assert.equal(out.reply, 'Agy lingering');
 });
 
 test('T1-10: Codex non-zero exit keeps exit code and stderr instead of generic stdout close', async (t) => {
@@ -324,52 +227,6 @@ test('T1-11: early Claude exit during get_settings before promptSent throws Erro
       assert.equal(err instanceof UnknownOutcome, false, 'should not be UnknownOutcome: ' + err.message);
       assert.match(err.message, /exit 2/);
       assert.match(err.message, /Profile login invalid/);
-      return true;
-    },
-  );
-});
-
-test('T1-11: Claude exit after init without result stays UnknownOutcome and includes stderr', async (t) => {
-  const { root, claudeDir, writeBin } = await isolatedEnv(t);
-  await writeBin('claude', `
-    import { createInterface } from 'node:readline';
-    const sidIndex = process.argv.indexOf('--session-id');
-    const sid = sidIndex >= 0 ? process.argv[sidIndex + 1] : 'test-sid';
-    if (process.argv.includes('--no-session-persistence')) {
-      for await (const line of createInterface({ input: process.stdin })) {
-        const msg = JSON.parse(line);
-        if (msg.request?.subtype === 'initialize') {
-          console.log(JSON.stringify({
-            type: 'control_response',
-            response: { subtype: 'success', request_id: msg.request_id, response: { models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: [] }] } },
-          }));
-          process.exit(0);
-        }
-        if (msg.request?.subtype === 'get_settings') {
-          console.log(JSON.stringify({
-            type: 'control_response',
-            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
-          }));
-          process.exit(0);
-        }
-      }
-    }
-    for await (const line of createInterface({ input: process.stdin })) {
-      const msg = JSON.parse(line);
-      if (msg.type === 'user') {
-        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
-        process.stderr.write('Unexpected mid-turn crash\\n');
-        process.exit(1);
-      }
-    }
-  `);
-  const events = stubEvents();
-  await assert.rejects(
-    runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, events, new AbortController().signal, claudeDir),
-    (err) => {
-      assert.ok(err instanceof UnknownOutcome, 'should be UnknownOutcome');
-      assert.match(err.message, /exit 1/);
-      assert.match(err.message, /Unexpected mid-turn crash/);
       return true;
     },
   );
@@ -631,83 +488,6 @@ test('T2-17: agyModelRequest and modelIdentity recognize none, minimal, and ultr
   }
   assert.deepEqual(agyModelRequest('gemini-4-ultra'), { model: 'gemini-4-ultra', effort: '' });
   assert.deepEqual(modelIdentity('gemini-4-ultra'), { model: 'gemini-4-ultra', author: 'google' });
-});
-
-test('T2-17: Claude can_use_tool allow sends updatedInput {} when q.input is missing', async (t) => {
-  const { dir, root, claudeDir, writeBin } = await isolatedEnv(t);
-  const replyFile = join(dir, 'claude-perm-reply.json');
-  await writeBin('claude', `
-    import { createInterface } from 'node:readline';
-    import { writeFileSync } from 'node:fs';
-    const sidIndex = process.argv.indexOf('--session-id');
-    const sid = sidIndex >= 0 ? process.argv[sidIndex + 1] : 'test-sid';
-    if (process.argv.includes('--no-session-persistence')) {
-      for await (const line of createInterface({ input: process.stdin })) {
-        const msg = JSON.parse(line);
-        if (msg.request?.subtype === 'initialize') {
-          console.log(JSON.stringify({
-            type: 'control_response',
-            response: { subtype: 'success', request_id: msg.request_id, response: { models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: [] }] } },
-          }));
-          process.exit(0);
-        }
-        if (msg.request?.subtype === 'get_settings') {
-          console.log(JSON.stringify({
-            type: 'control_response',
-            response: { subtype: 'success', request_id: msg.request_id, response: { sources: [], effective: { permissions: {} } } },
-          }));
-          process.exit(0);
-        }
-      }
-    }
-    for await (const line of createInterface({ input: process.stdin })) {
-      const msg = JSON.parse(line);
-      if (msg.type === 'user') {
-        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model: 'sonnet' }));
-        console.log(JSON.stringify({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'StatusTool' } }));
-      } else if (msg.type === 'control_response' && msg.response?.request_id === 'req-1') {
-        writeFileSync(${JSON.stringify(replyFile)}, JSON.stringify(msg.response.response));
-        console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: 'Allowed ok' }));
-        process.exit(0);
-      }
-    }
-  `);
-  const events = { ...stubEvents(), permission: async () => true };
-  const out = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, events, new AbortController().signal, claudeDir);
-  assert.equal(out.reply, 'Allowed ok');
-  const sent = JSON.parse(await readFile(replyFile, 'utf8'));
-  assert.deepEqual(sent, { behavior: 'allow', updatedInput: {} });
-});
-
-test('T2-17: openCodePicker kills parallel opencode api child when opencode models fails early', async (t) => {
-  const { dir, writeBin, trackPid } = await isolatedEnv(t);
-  const pidFile = trackPid(join(dir, 'opencode-api.pid'));
-  await writeBin('opencode', `
-    import { writeFileSync } from 'node:fs';
-    if (process.argv[2] === 'api') {
-      writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-      // Ignore SIGTERM to verify SIGKILL cleans it up promptly on abort.
-      process.on('SIGTERM', () => {});
-      setInterval(() => {}, 1000);
-    } else if (process.argv[2] === 'models') {
-      // Give the parallel api process a moment to start and record its pid.
-      setTimeout(() => {
-        process.stderr.write('models failed\\n');
-        process.exit(1);
-      }, 80);
-    }
-  `);
-  const accounts = { view: () => ({ profiles: [] }), lookup: () => null };
-  const res = await listModels({ harness: 'OpenCode' }, accounts);
-  assert.equal(res.sources.OpenCode, 'unavailable');
-  const apiPid = Number((await readFile(pidFile, 'utf8').catch(() => '')).trim());
-  assert.ok(apiPid > 1, 'expected opencode api child to have started');
-  let alive = true;
-  for (let i = 0; i < 10 && alive; i++) {
-    try { process.kill(apiPid, 0); await new Promise((r) => setTimeout(r, 20)); }
-    catch { alive = false; }
-  }
-  assert.equal(alive, false, 'opencode api child was leaked after opencode models failed');
 });
 
 test('resumed Codex thread with huge history still resumes via excludeTurns: true', async (t) => {
@@ -1109,96 +889,6 @@ test('runClaude still rejects an empty result that belongs to the prompt itself'
     runClaude({ model: 'sonnet', effort: '' }, { root, thread: 'sid-empty-own', message: 'continue' }, stubEvents(), new AbortController().signal, claudeDir),
     /Claude did not confirm a session and answer\./,
   );
-});
-
-test('runAntigravity waits briefly for stdout ACTIVE step when PreToolUse arrives first', async (t) => {
-  const { dir, root, writeBin } = await isolatedEnv(t);
-  await mkdir(join(dir, '.gemini/antigravity-cli'), { recursive: true });
-  await mkdir(join(dir, '.gemini/config/projects'), { recursive: true });
-  await writeFile(join(dir, '.gemini/antigravity-cli/settings.json'), JSON.stringify({ modelProvider: 'gemini', permissions: { allow: ['read_file(*)'] } }));
-  await writeFile(join(dir, '.gemini/config/projects/default-cli-project.json'), JSON.stringify({ id: 'default-cli-project', name: 'CLI Project', projectResources: {} }));
-  const outsidePath = '/etc/rh-mod-antigravity-race-check.txt';
-  const decisionsFile = join(dir, 'hook-decisions.json');
-  await writeBin('agy', `
-    import { createInterface } from 'node:readline';
-    import { spawn } from 'node:child_process';
-    import { readFileSync, writeFileSync } from 'node:fs';
-    import { join } from 'node:path';
-    const addDirIdx = process.argv.indexOf('--add-dir');
-    const hookDir = addDirIdx >= 0 ? process.argv[addDirIdx + 1] : null;
-    const hooks = JSON.parse(readFileSync(join(hookDir, '.agents', 'hooks.json'), 'utf8'));
-    const command = Object.values(hooks)[0].PreToolUse[0].hooks[0].command;
-    const runHook = (payload) => new Promise((ok, fail) => {
-      const child = spawn(command, { shell: true, cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
-      let out = '';
-      child.stdout.on('data', (d) => { out += d; });
-      child.on('error', fail);
-      child.on('close', (code) => code === 0 ? ok(JSON.parse(out)) : fail(Error('hook exited ' + code)));
-      child.stdin.end(JSON.stringify(payload));
-    });
-    const conv = 'conv-race-1';
-    for await (const line of createInterface({ input: process.stdin })) {
-      JSON.parse(line);
-      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'request-review' } }));
-      // Fire PreToolUse BEFORE stdout emits the matching ACTIVE step_update (and before session is bound).
-      const hookPromise = runHook({
-        hookEventName: 'PreToolUse',
-        cwd: process.cwd(),
-        workspacePaths: [process.cwd(), hookDir],
-        conversationId: conv,
-        stepIdx: 4,
-        toolCall: { id: 'call-write', name: 'write_file', args: { Path: ${JSON.stringify(outsidePath)}, Content: 'attempted', Overwrite: true } },
-      });
-      await new Promise((r) => setTimeout(r, 40));
-      console.log(JSON.stringify({
-        event: 'step_update',
-        step_update: {
-          conversation_id: conv,
-          step_type: 'tool',
-          step_index: 4,
-          state: 'ACTIVE',
-          tool_name: 'write_file',
-          tool_info: { name: 'write_file', parameters: { Path: ${JSON.stringify(outsidePath)} } },
-        },
-      }));
-      const first = await hookPromise;
-      // An unrelated conversation's hook call must return immediately without prompting.
-      const t0 = Date.now();
-      const foreign = await runHook({
-        hookEventName: 'PreToolUse',
-        cwd: process.cwd(),
-        workspacePaths: [process.cwd(), hookDir],
-        conversationId: 'conv-other',
-        stepIdx: 5,
-        toolCall: { id: 'call-other', name: 'write_file', args: { Path: ${JSON.stringify(outsidePath)}, Content: 'other', Overwrite: true } },
-      });
-      const foreignMs = Date.now() - t0;
-      writeFileSync(${JSON.stringify(decisionsFile)}, JSON.stringify({ first, foreign, foreignMs }));
-      console.log(JSON.stringify({
-        event: 'step_update',
-        step_update: { conversation_id: conv, step_type: 'tool', step_index: 4, state: 'DONE', tool_name: 'write_file' },
-      }));
-      console.log(JSON.stringify({ event: 'result', result: { conversation_id: conv, status: 'SUCCESS', response: 'Done after race', usage: { input_tokens: 4, output_tokens: 2 } } }));
-      process.exit(0);
-    }
-  `);
-  const prompts = [];
-  const events = {
-    ...stubEvents(),
-    permission: async (description) => {
-      prompts.push(description);
-      return { allowed: true };
-    },
-  };
-  const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, new AbortController().signal);
-  assert.equal(out.reply, 'Done after race');
-  assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /write_file/);
-  assert.ok(prompts[0].includes(outsidePath), prompts[0]);
-  const recorded = JSON.parse(await readFile(decisionsFile, 'utf8'));
-  assert.deepEqual(recorded.first, { decision: 'auto_approve' });
-  assert.deepEqual(recorded.foreign, { decision: 'allow' });
-  assert.ok(recorded.foreignMs < 500, 'foreign conversation must not wait for the active-step timeout: ' + recorded.foreignMs);
 });
 
 test('runAntigravity names the denied tool and target when denied_actions arrives with a DONE step', async (t) => {

@@ -146,7 +146,7 @@ async function check(repo, env) {
     await until('Reading live-29.ts', false);
     const beforeScrollRefresh = await display();
     step.run(two, 'live-30', 'Reading live-30.ts', now + 4030);
-    await terminal.pump(3500, { allowExit: true });
+    await terminal.pump(2200, { allowExit: true });
     const afterScrollRefresh = await display();
     assert.ok(!afterScrollRefresh.includes('Reading live-30.ts'), afterScrollRefresh);
     const anchor = beforeScrollRefresh.split('\n').find(line => line.includes('Reading live-'))?.trim();
@@ -182,7 +182,7 @@ async function check(repo, env) {
         .split('\n').filter(line => line.includes('/v1/messages')).length : 0;
       const before = modelRequests();
       terminal.write('/rh stop ');
-      await terminal.pump(1600);
+      await terminal.pump(900);
       const afterSpace = (await display()).includes('c18e · Review installed autocomplete');
       assert.equal(afterSpace, false, 'The pinned engine does not complete an empty token');
       terminal.write('c');

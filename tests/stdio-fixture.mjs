@@ -296,7 +296,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({id:'question',method:'item/tool/requestUserInput',params:{threadId:session,turnId:turn,
         itemId:'input',isBlocking:true,autoResolutionMs:null,questions}});
       if (p.input[0].text.includes('fixture:question-fails')) setTimeout(() =>
-        notify('turn/completed',{threadId:session,turn:{id:turn,status:'failed',error:{message:'Agent lost its input request.'}}}), 3000);
+        notify('turn/completed',{threadId:session,turn:{id:turn,status:'failed',error:{message:'Agent lost its input request.'}}}), 300);
       continue;
     }
     if (p.input[0].text.includes(liveApproval)) {

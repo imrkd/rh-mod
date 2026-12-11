@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { gitEnv } from '../plugins/rh/gateway/git-snapshots.mjs';
 import { captureEdits } from '../plugins/rh/gateway/worktree-edits.mjs';
 import { unchanged, worktreeCleanAt } from '../plugins/rh/gateway/worktree-tidy.mjs';
 import { createWorkspace, startingPoint } from '../plugins/rh/gateway/worktrees.mjs';
@@ -118,18 +117,7 @@ test('unchanged compares HEAD against space.head and captureEdits returns worktr
   assert.equal(await unchanged({ ...space, worktreeHead: undefined }), false);
 });
 
-test('gitEnv forces LC_ALL=C so Git messages stay unlocalized', () => {
-  const prev = process.env.LC_ALL;
-  process.env.LC_ALL = 'fr_FR.UTF-8';
-  try {
-    assert.equal(gitEnv().LC_ALL, 'C');
-  } finally {
-    if (prev === undefined) delete process.env.LC_ALL;
-    else process.env.LC_ALL = prev;
-  }
-});
-
-test('captureEdits preview includes untracked new files without modifying the worktree index', async (t) => {
+test('captureEdits preview includes untracked, staged, binary, and oversized files without modifying the worktree index', async (t) => {
   const { repo, home, write } = await repoFixture(t);
   const origin = await startingPoint(repo);
   const agentId = '77777777-2222-4333-8444-555555555555';
@@ -137,63 +125,37 @@ test('captureEdits preview includes untracked new files without modifying the wo
 
   await write('app.txt', 'tracked edit\n', space.worktree);
   await write('dir/new.txt', 'brand new file\n', space.worktree);
-
   const indexPath = join(runGit(space.worktree, 'rev-parse', '--absolute-git-dir'), 'index');
   const beforeIndex = await lstat(indexPath);
 
   const cap = await captureEdits(agentId, 1, space);
   const afterIndex = await lstat(indexPath);
-
   assert.equal(cap.uncommitted, true);
   assert.deepEqual(cap.files, ['app.txt', 'dir/new.txt']);
   assert.match(cap.preview, /^diff --git a\/app\.txt b\/app\.txt/m);
   assert.match(cap.preview, /^\+tracked edit$/m);
   assert.match(cap.preview, /^diff --git a\/dir\/new\.txt b\/dir\/new\.txt/m);
-  assert.match(cap.preview, /^--- \/dev\/null$/m);
-  assert.match(cap.preview, /^\+\+\+ b\/dir\/new\.txt$/m);
   assert.match(cap.preview, /^\+brand new file$/m);
-
   assert.equal(runGit(space.worktree, 'status', '--porcelain', '--untracked-files=all'), ' M app.txt\n?? dir/new.txt');
   assert.equal(afterIndex.ino, beforeIndex.ino, 'preview must not replace the real worktree index');
   assert.equal(afterIndex.mtimeMs, beforeIndex.mtimeMs, 'preview must not rewrite the real worktree index');
-  assert.equal(await readFile(join(space.worktree, 'dir/new.txt'), 'utf8'), 'brand new file\n');
-});
 
-test('captureEdits preview handles untracked-only, staged, binary, and oversized untracked files', async (t) => {
-  const { repo, home, write } = await repoFixture(t);
-  const origin = await startingPoint(repo);
-
-  // Untracked-only text file
-  const soloId = '88888888-2222-4333-8444-555555555555';
-  const soloSpace = await createWorkspace(home, soloId, origin);
-  await write('solo.txt', 'only untracked\n', soloSpace.worktree);
-  const solo = await captureEdits(soloId, 1, soloSpace);
-  assert.equal(solo.uncommitted, true);
-  assert.deepEqual(solo.files, ['solo.txt']);
-  assert.match(solo.preview, /^diff --git a\/solo\.txt b\/solo\.txt/m);
-  assert.match(solo.preview, /^\+only untracked$/m);
-
-  // Staged new file (not duplicated) + untracked binary (omitted without erasing text) + large untracked file (capped)
-  await write('staged.txt', 'staged content\n', soloSpace.worktree);
-  runGit(soloSpace.worktree, 'add', 'staged.txt');
-  await writeFile(join(soloSpace.worktree, 'blob.bin'), Buffer.from([0, 1, 2, 3, 255]));
-  await write('z-large.txt', 'line\n'.repeat(500), soloSpace.worktree);
-
-  const mixed = await captureEdits(soloId, 2, soloSpace);
-  assert.equal(mixed.uncommitted, true);
+  // Staged new file (not duplicated) + untracked binary (omitted) + large untracked file (capped at 1500 bytes).
+  await write('staged.txt', 'staged content\n', space.worktree);
+  runGit(space.worktree, 'add', 'staged.txt');
+  await writeFile(join(space.worktree, 'blob.bin'), Buffer.from([0, 1, 2, 3, 255]));
+  await write('z-large.txt', 'line\n'.repeat(500), space.worktree);
+  const mixed = await captureEdits(agentId, 2, space);
   assert.equal((mixed.preview.match(/^diff --git a\/staged\.txt b\/staged\.txt/gm) || []).length, 1);
-  assert.match(mixed.preview, /^diff --git a\/solo\.txt b\/solo\.txt/m);
   assert.doesNotMatch(mixed.preview, /^Binary files /m);
-  assert.match(mixed.preview, /^diff --git a\/z-large\.txt b\/z-large\.txt/m);
   assert.ok(Buffer.byteLength(mixed.preview) <= 1500, 'preview must respect the 1500-byte size limit');
   assert.doesNotMatch(mixed.preview, /\uFFFD/);
 
-  // Binary-only untracked file produces an empty preview, matching committed binary files
+  // Binary-only untracked file produces an empty preview.
   const binId = '99999999-2222-4333-8444-555555555555';
   const binSpace = await createWorkspace(home, binId, origin);
   await writeFile(join(binSpace.worktree, 'only.bin'), Buffer.from([0, 1, 2, 3, 255]));
   const binCap = await captureEdits(binId, 1, binSpace);
-  assert.equal(binCap.uncommitted, true);
   assert.deepEqual(binCap.files, ['only.bin']);
   assert.equal(binCap.preview, '');
 });

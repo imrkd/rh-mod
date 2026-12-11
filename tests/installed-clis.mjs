@@ -164,11 +164,11 @@ async function main() {
       console.error(`${USAGE}\ninstalled-clis.mjs: error: ${name} is unavailable. Install the CLI or name the harnesses to exercise.`);
       process.exit(2);
     }
-  const temp = mkdtempSync(join(tmpdir(), 'rh-mod-native-'));
-  try {
-    await localModels(temp, { audit: true }, async (repo, env) => {
-      env.ALL_PROXY = 'http://127.0.0.1:9';
-      for (const name of names) {
+  await Promise.all(names.map(async (name) => {
+    const temp = mkdtempSync(join(tmpdir(), `rh-mod-native-${name}-`));
+    try {
+      await localModels(temp, { audit: true }, async (repo, env) => {
+        env.ALL_PROXY = 'http://127.0.0.1:9';
         const step = { harness: name, model: { Codex: 'gpt-6.2-sol', agy: 'gemini-4-neon', OpenCode: 'rhfixture/review' }[name] };
         if (name === 'agy') {
           step.model = 'Gemini 4 Neon (High)';
@@ -210,11 +210,11 @@ async function main() {
         }
         console.log(`${name}: two turns on one agent; fixture counters ${inspect(first.usage)}`);
         if (name === 'Codex') await codexWriter(repo, env, step);
-      }
-    });
-  } finally {
-    rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
-  }
+      });
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

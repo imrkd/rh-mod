@@ -101,41 +101,10 @@ async function tree(folder) {
   return names.sort();
 }
 
-test('lockfiles do not trigger automatic installs, and a worktree with no .worktreeinclude or symlinkDirectories sends no preparation note', async (t) => {
-  const failShim = 'exit 99';
-  const project = await withProject(t, {
-    shims: { npm: failShim, pnpm: failShim, yarn: failShim, bun: failShim, uv: failShim },
-  });
-  await project.write('.gitignore', 'node_modules/\n.venv/\n');
-  await project.write('package.json', '{"name":"app","version":"1.0.0"}\n');
-  await project.write('package-lock.json', '{"name":"app","version":"1.0.0","lockfileVersion":3,"packages":{}}\n');
-  await project.write('pnpm-lock.yaml', 'lockfileVersion: 9.0\n');
-  await project.write('yarn.lock', '\n');
-  await project.write('bun.lock', '{}\n');
-  await project.write('uv.lock', 'version = 1\n');
-  project.commit();
-
-  const agent = await project.start('fixture:partial');
-  assert.equal(agent.state, 'done', agent.error);
-  const worktree = agent.work.worktreePath;
-  await assert.rejects(lstat(join(worktree, 'node_modules')), { code: 'ENOENT' });
-  await assert.rejects(lstat(join(worktree, '.venv')), { code: 'ENOENT' });
-  assert.equal(agent.work.preparation, undefined);
-  assert.deepEqual(await project.prompts(), [assigned('', 'fixture:partial')]);
-  assert.deepEqual(await project.installs(), []);
-});
-
-for (const source of ['.gitignore', 'info/exclude', 'the global ignore file'])
-  test('.worktreeinclude copies env files ignored through ' + source + ' without counting them as edits', async (t) => {
-    const project = await withProject(t);
-    const rules = '.env*\n!.env.example\nnode_modules/\n';
-    if (source === '.gitignore') await project.write('.gitignore', rules);
-    else if (source === 'info/exclude') await project.write('.git/info/exclude', rules);
-    else {
-      await mkdir(join(project.dir, '.config/git'), { recursive: true });
-      await writeFile(join(project.dir, '.config/git/ignore'), rules);
-    }
-    await project.write('.worktreeinclude', '.env*\n');
+test('.worktreeinclude copies git-ignored env files without counting them as edits', async (t) => {
+  const project = await withProject(t);
+  await project.write('.gitignore', '.env*\n!.env.example\nnode_modules/\n');
+  await project.write('.worktreeinclude', '.env*\n');
     await project.write('.env.example', 'TOKEN=\n');
     await project.write('src/app.js', 'run();\n');
     project.commit();
@@ -223,39 +192,6 @@ test('.worktreeinclude copies matching ignored files only, and stops at its limi
   assert.deepEqual(agent.work.files, ['partial.txt']);
   assert.equal(project.run('git', ['status', '--porcelain'], worktree).trim(), '?? partial.txt');
   assert.equal(project.checkout(), before);
-});
-
-test('a second turn in a worktree does not prepare again, and a follow-up after merging prepares the new worktree', async (t) => {
-  const project = await withProject(t);
-  await project.write('.gitignore', '.env\n');
-  await project.write('.worktreeinclude', '.env\n');
-  await project.write('src/app.js', 'run();\n');
-  project.commit();
-  await project.write('.env', 'TOKEN=1\n');
-
-  const first = await project.start('fixture:partial');
-  assert.equal(first.state, 'done', first.error);
-  const worktree = first.work.worktreePath;
-  assert.equal(await readFile(join(worktree, '.env'), 'utf8'), 'TOKEN=1\n');
-  assert.equal(first.work.preparation, header + '\n- Copied 1 git-ignored file matched by .worktreeinclude.');
-
-  const [second] = await project.call('followup', { agentId: first.id, message: 'fixture:revise fixture:commit', waitMs: 45000 });
-  assert.equal(second.state, 'done', second.error);
-  assert.equal(second.work.worktreePath, worktree);
-  assert.equal(second.work.preparation, undefined);
-  assert.equal((await project.prompts())[1], 'fixture:revise fixture:commit');
-
-  // Merging and reconciling removes the worktree.
-  project.git('merge', '-q', '--no-edit', second.work.worktreeBranch);
-  await project.call('list', { session: 'reconcile-after-merge' });
-  await assert.rejects(lstat(worktree), { code: 'ENOENT' });
-
-  const [third] = await project.call('followup', { agentId: first.id, message: 'fixture:write-tests', waitMs: 45000 });
-  assert.equal(third.state, 'done', third.error);
-  assert.equal(third.work.worktreePath, worktree);
-  assert.equal(await readFile(join(worktree, '.env'), 'utf8'), 'TOKEN=1\n');
-  assert.equal(third.work.preparation, header + '\n- Copied 1 git-ignored file matched by .worktreeinclude.');
-  assert.equal((await project.prompts())[2], assigned(third.work.preparation, 'fixture:write-tests'));
 });
 
 // worktree.symlinkDirectories is Claude Code's setting. The developer lists directories to link

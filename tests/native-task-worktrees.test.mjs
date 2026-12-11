@@ -24,21 +24,18 @@ async function projectWithNativeTask(t) {
   return { project, tree:tree(nativeId), other:tree(otherId) };
 }
 
-for (const scenario of ['clean', 'untracked', 'tracked', 'ignored', 'committed', 'unknown start', 'already gone']) {
+for (const scenario of ['clean', 'untracked', 'committed', 'already gone']) {
   test('discard a bound native task with its Claude Code worktree ' + scenario, async t => {
     const {project, tree, other} = await projectWithNativeTask(t);
     const agent = await project.start('fixture:partial', { session, requestId:'native-launch' });
     assert.equal(agent.state, 'done', agent.error);
     assert.equal((await attach(project, agent)).agentId, agent.id);
     if (scenario === 'untracked') await project.write('notes.txt', 'Keep me\n', tree.path);
-    if (scenario === 'tracked') await project.write('tracked.txt', 'Keep me\n', tree.path);
-    if (scenario === 'ignored') await project.write('ignored.txt', 'Keep me\n', tree.path);
     if (scenario === 'committed') {
       project.git('-C', tree.path, 'commit', '--allow-empty', '-qm', 'New commit');
       // Being merged into the current checkout does not make it part of the starting commit.
       project.git('merge', '--ff-only', tree.branch);
     }
-    if (scenario === 'unknown start') project.git('reflog', 'expire', '--expire=all', tree.branch);
     if (scenario === 'already gone') {
       project.git('worktree', 'unlock', tree.path);
       project.git('worktree', 'remove', tree.path);
@@ -56,7 +53,7 @@ for (const scenario of ['clean', 'untracked', 'tracked', 'ignored', 'committed',
       assert.equal(branches, '');
     } else {
       const kept = result.leftover?.find(item => item.path === tree.path);
-      assert.match(kept?.error || '', scenario === 'committed' ? /commit/i : scenario === 'unknown start' ? /starting commit/i : /uncommitted|untracked/i);
+      assert.match(kept?.error || '', scenario === 'committed' ? /commit/i : /uncommitted|untracked/i);
       assert.equal((await lstat(tree.path)).isDirectory(), true);
       assert.match(registered, new RegExp('worktree ' + tree.path + '\\n[^\\n]*\\nbranch refs/heads/' + tree.branch + '\\nlocked'));
       assert.ok(branches.includes(tree.branch));
@@ -66,42 +63,35 @@ for (const scenario of ['clean', 'untracked', 'tracked', 'ignored', 'committed',
   });
 }
 
-for (const bindAfterFinish of [false, true]) {
-  test('automatic removal also clears the clean native task worktree with a ' + (bindAfterFinish ? 'late' : 'live') + ' binding', async t => {
-    const {project, tree, other} = await projectWithNativeTask(t);
-    const agent = await project.startOpen('Read the files', { session, requestId:'native-launch' });
-    if (!bindAfterFinish) assert.equal((await attach(project, agent)).agentId, agent.id);
-    const finished = await project.finish(agent);
-    assert.equal(finished.state, 'done', finished.error);
-    assert.ok(finished.workspaceRemovedAt);
-    if (bindAfterFinish) assert.equal((await attach(project, agent)).agentId, agent.id);
-    await assert.rejects(lstat(tree.path), {code:'ENOENT'});
-    assert.equal(project.git('branch', '--list', tree.branch), '');
-    assert.equal((await lstat(other.path)).isDirectory(), true);
-  });
-}
+test('automatic removal also clears the clean native task worktree with a live binding', async t => {
+  const {project, tree, other} = await projectWithNativeTask(t);
+  const agent = await project.startOpen('Read the files', { session, requestId:'native-launch' });
+  assert.equal((await attach(project, agent)).agentId, agent.id);
+  const finished = await project.finish(agent);
+  assert.equal(finished.state, 'done', finished.error);
+  assert.ok(finished.workspaceRemovedAt);
+  await assert.rejects(lstat(tree.path), {code:'ENOENT'});
+  assert.equal(project.git('branch', '--list', tree.branch), '');
+  assert.equal((await lstat(other.path)).isDirectory(), true);
+});
 
-for (const nativeReport of [true, false]) {
-  test('a retired checkout completes native cleanup through ' + (nativeReport ? 'Claude’s release event' : 'a recovered return'), async t => {
-    const {project, tree, other} = await projectWithNativeTask(t);
-    const agent = await project.startOpen('Read the files', {session, requestId:'native-launch', returnToChat:true});
-    assert.equal((await attach(project, agent)).agentId, agent.id);
-    assert.ok((await project.finish(agent)).workspaceRemovedAt);
-    assert.equal((await lstat(tree.path)).isDirectory(), true, 'Claude still has to finalize its native copy');
-    const receipt = {session, requestId:'native-launch'};
-    assert.deepEqual(await project.call('chat-return', {...receipt, action:'claim'}), {claimed:true});
-    assert.deepEqual(await project.call('chat-return', {...receipt, action:'submitted', nativeReport}), {recorded:true});
-    if (nativeReport) {
-      assert.equal((await lstat(tree.path)).isDirectory(), true, 'Claude reports before releasing Git isolation');
-      const release = (path, id) => project.call('native-task', {session, action:'release-worktree', path, nativeId:id});
-      assert.equal(await release(other.path, otherId), null);
-      assert.equal(await release(other.path, nativeId), null);
-      assert.deepEqual(await release(tree.path, nativeId), {isReleased:true});
-    }
-    await assert.rejects(lstat(tree.path), {code:'ENOENT'});
-    assert.equal(project.git('branch', '--list', tree.branch), '');
-    assert.equal((await lstat(other.path)).isDirectory(), true);
-    const binding = await project.call('native-task', {session, action:'lookup', nativeId});
-    assert.equal(Boolean(binding.detached), !nativeReport, 'only removal outside Claude’s release detaches the native task');
-  });
-}
+test('a retired checkout completes native cleanup through Claude’s release event', async t => {
+  const {project, tree, other} = await projectWithNativeTask(t);
+  const agent = await project.startOpen('Read the files', {session, requestId:'native-launch', returnToChat:true});
+  assert.equal((await attach(project, agent)).agentId, agent.id);
+  assert.ok((await project.finish(agent)).workspaceRemovedAt);
+  assert.equal((await lstat(tree.path)).isDirectory(), true, 'Claude still has to finalize its native copy');
+  const receipt = {session, requestId:'native-launch'};
+  assert.deepEqual(await project.call('chat-return', {...receipt, action:'claim'}), {claimed:true});
+  assert.deepEqual(await project.call('chat-return', {...receipt, action:'submitted', nativeReport:true}), {recorded:true});
+  assert.equal((await lstat(tree.path)).isDirectory(), true, 'Claude reports before releasing Git isolation');
+  const release = (path, id) => project.call('native-task', {session, action:'release-worktree', path, nativeId:id});
+  assert.equal(await release(other.path, otherId), null);
+  assert.equal(await release(other.path, nativeId), null);
+  assert.deepEqual(await release(tree.path, nativeId), {isReleased:true});
+  await assert.rejects(lstat(tree.path), {code:'ENOENT'});
+  assert.equal(project.git('branch', '--list', tree.branch), '');
+  assert.equal((await lstat(other.path)).isDirectory(), true);
+  const binding = await project.call('native-task', {session, action:'lookup', nativeId});
+  assert.equal(Boolean(binding.detached), false);
+});

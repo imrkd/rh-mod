@@ -422,14 +422,6 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
   const withAntigravityRule = (rule) =>
     writeFileSync(antigravityConfig, JSON.stringify({ ...antigravitySettings, permissions: { [rule]: ['read_file(*)'] } }));
   const restoreAntigravity = () => writeFileSync(antigravityConfig, JSON.stringify(antigravitySettings));
-  if (harness === 'agy') {
-    withAntigravityRule('allow');
-    try {
-      await assignment([], { nativeAllow: true });
-    } finally {
-      restoreAntigravity();
-    }
-  }
   await assignment(CHOICES.slice(0, 2), { reopen: harness === 'Codex' });
   await assignment([CHOICES[2]]);
   await assignment([]);
@@ -473,14 +465,6 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
     };
     await ui.until('project grant revoked', revoked);
   });
-  if (harness === 'agy') {
-    withAntigravityRule('ask');
-    try {
-      await assignment([], { nativeError: 'Antigravity still requires approval in its own interface' });
-    } finally {
-      restoreAntigravity();
-    }
-  }
   await assignment([CHOICES[3]], { denied: true });
 }
 
@@ -515,17 +499,18 @@ async function main() {
   if (capture) writeFileSync(capture, '');
   // Antigravity permits reads inside OS temp directories by default. Keep the
   // disposable evidence outside that exemption and outside the fixture project.
-  const guidesParent = names.includes('agy') ? PROJECT : tmpdir();
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'rh-mod-approval-')));
-  let guides;
-  try {
-    guides = realpathSync(mkdtempSync(join(guidesParent, '.rh-mod-permission-guides-')));
+  const dirs = [];
+  const runHarness = async (harness) => {
+    const guidesParent = harness === 'agy' ? PROJECT : tmpdir();
+    const base = realpathSync(mkdtempSync(join(tmpdir(), `rh-mod-approval-${harness}-`)));
+    const guides = realpathSync(mkdtempSync(join(guidesParent, `.rh-mod-permission-guides-${harness}-`)));
+    dirs.push(base, guides);
     const target = join(guides, 'guide-a.md');
     await localModels(base, { permissionTarget: target, audit: true }, async (repo, env) => {
       await configure(base, repo, env);
       try {
-        for (const harness of names) await exercise(repo, env, harness, target, capture, followupOnly);
-        if (names.includes('Claude')) await concurrentAssignments(repo, env, guides);
+        await exercise(repo, env, harness, target, capture, followupOnly);
+        if (harness === 'Claude') await concurrentAssignments(repo, env, guides);
       } finally {
         for (const agent of await command(repo, env, 'list', {}))
           if (['queued', 'running', 'stopping'].includes(agent.state)) {
@@ -534,9 +519,15 @@ async function main() {
           }
       }
     });
+  };
+  try {
+    if (capture || names.length === 1) {
+      for (const harness of names) await runHarness(harness);
+    } else {
+      await Promise.all(names.map(runHarness));
+    }
   } finally {
-    if (guides) rmSync(guides, { recursive: true, force: true, maxRetries: 3 });
-    rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

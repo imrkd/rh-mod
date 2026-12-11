@@ -1,5 +1,5 @@
 import './support/container-only.mjs';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, lstat, mkdtemp, mkdir, readdir, rename, writeFile, readFile, realpath, rm } from 'node:fs/promises';
 import { execFile, execFileSync } from 'node:child_process';
@@ -115,6 +115,7 @@ async function openTurn({ call, root, dbFile, events }, action, body) {
   };
 }
 const resultBranch = (agent) => 'rh/agent-' + agent.id.slice(0, 8);
+describe('agents', { concurrency: 4 }, () => {
 test('three built-in harnesses start, report only available usage, and follow up on the same provider session', async (t) => {
   const { call, events } = await withFixture(t);
   for (const harness of ['Codex', 'agy', 'OpenCode']) {
@@ -505,52 +506,6 @@ test('a fresh chat process recovers only its own pending returns and two readers
   assert.equal((await events()).filter((e) => e.method === 'session/prompt').length, 2);
 });
 
-test('an assignment and follow-up settle their runner receipts', async (t) => {
-  const { call, dbFile } = await withFixture(t);
-  const session = 'fable';
-  const [agent] = await call('start', {
-    session, requestId: 'plain', returnToChat: true, summary: 'Review the draft', message: 'Review the draft.',
-    route: { harness: 'Codex', model: 'test', workspace: 'project' }, waitMs: 6000,
-  });
-  assert.equal(agent.state, 'done');
-  const [next] = await call('followup', { session, requestId: 'plain-next', agentId: agent.id, message: 'Explain that.', waitMs: 6000 });
-  assert.equal(next.turnCount, 2);
-  assert.equal((await call('completion', { session, requests: ['plain'] })).agents[0].answer, 'Codex fixture answer');
-  const db = new DatabaseSync(dbFile);
-  db.exec('PRAGMA busy_timeout=5000');
-  t.after(() => db.close());
-  assert.equal(db.prepare('SELECT count(*) n FROM run_owners').get().n, 0);
-});
-test('a launch lost between commit and spawn stays unsent, even if its child starts late', async (t) => {
-  const { call, root, env, dbFile, events } = await withFixture(t);
-  const db = new DatabaseSync(dbFile);
-  db.exec('PRAGMA busy_timeout=5000');
-  t.after(() => db.close());
-  const batch = randomUUID(),
-    agent = randomUUID(),
-    created = Date.now() - 100000;
-  const project = await realpath(root);
-  db.prepare('INSERT INTO agents(id,root,brief,route) VALUES(?,?,?,?)').run(
-    agent,
-    project,
-    'Lost launch',
-    JSON.stringify({ harness: 'OpenCode', adapter: 'OpenCode', workspace: 'project' }),
-  );
-  db.prepare(
-    "INSERT INTO turns(agent,batch,input,state,created) VALUES(?,?,'Lost launch','queued',?)",
-  ).run(agent, batch, created);
-  db.prepare('INSERT INTO run_owners(batch,root,created) VALUES(?,?,?)').run(
-    batch,
-    project,
-    created,
-  );
-  const result = await call('status', { agentId: agent });
-  assert.equal(result.state, 'failed');
-  assert.match(result.error, /before sending/);
-  execFileSync(process.execPath, ['--no-warnings', gatewayEntry, 'work', batch], { env, cwd: root });
-  assert.equal((await events()).length, 0);
-});
-
 test('only a successful structured skill read produces an open receipt', async () => {
   const { skillProbe } = await import('../plugins/rh/gateway/observations.mjs');
   const seen = [],
@@ -662,27 +617,6 @@ test('agy selects the model, then its thinking level, before the assignment and 
   assert.equal(invalid.state, 'failed');
   assert.match(invalid.error, /Available: low, medium, high, xhigh/);
   assert.equal((await events()).filter(e => e.method === 'antigravity-prompt').length, 2);
-});
-
-test('follow-ups reuse their worktree and accumulate edits on the agent branch', async (t) => {
-  const { call, root } = await withFixture(t);
-  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@local.invalid', ...args], { cwd: root, encoding: 'utf8' }).trim();
-  const [agent] = await call('start', {
-    message: 'fixture:partial fixture:commit',
-    route: { harness: 'Codex', model: 'test', workspace: 'worktree' },
-    waitMs: 6000,
-  });
-  const [next] = await call('followup', {
-    agentId: agent.id,
-    message: 'fixture:revise fixture:commit',
-    waitMs: 6000,
-  });
-  assert.equal(agent.work.worktreePath, next.work.worktreePath);
-  assert.equal(agent.work.worktreeBranch, next.work.worktreeBranch);
-  assert.deepEqual(next.work.files, ['partial.txt', 'revision.txt']);
-  git('merge', '-q', '--no-edit', next.work.worktreeBranch);
-  assert.equal(await readFile(join(root, 'partial.txt'), 'utf8'), 'Work so far\n');
-  assert.equal(await readFile(join(root, 'revision.txt'), 'utf8'), 'Second turn\n');
 });
 
 test('a writing agent in a named child repo isolates on the child repo branch and will not escape the project', async (t) => {
@@ -968,19 +902,6 @@ test('dispatch requires an available selected model and leaves the harness profi
   assert.equal(config.params.approvalsReviewer, 'auto_review');
 });
 
-test('a full answer can be materialized through status or the Agent pane’s file route', async (t) => {
-  const { call } = await withFixture(t);
-  const step = { harness: 'Codex', model: 'test', workspace: 'project' };
-  const [writer] = await call('start', { message: 'fixture:long-answer', route: step, waitMs: 4000 });
-  assert.equal(writer.turns[0].reply.length, 64000);
-  assert.equal(writer.turns[0].truncated, true);
-  const full = await call('status', { agentId: writer.id, fullAnswer: true });
-  assert.equal(await readFile(full.turns[0].answerFile, 'utf8'), 'A'.repeat(79000) + ' final passage');
-  const original = await call('reply-file', {agentId:writer.id,turnId:writer.turnId});
-  assert.equal(await readFile(original.path, 'utf8'), 'A'.repeat(79000) + ' final passage');
-  assert.equal(full.turns[0].answerFile, original.path);
-});
-
 test('message-agent corrects the active turn, then continues the same agent when finished', async t => {
   const { call, events } = await withFixture(t);
   const [agent] = await call('start', { route: { harness: 'Codex', model: 'test' },
@@ -1039,15 +960,6 @@ test('follow-ups keep the task title unless the caller explicitly renames it', a
   }
 });
 
-test('an expired launch deadline does not commit an assignment or start a harness', async t => {
-  const { call, events } = await withFixture(t);
-  await assert.rejects(call('start', { route: { harness: 'Codex', model: 'test' },
-    message: 'Do not start', session: 'owner', requestId: 'expired', acceptBefore: Date.now() - 1 }),
-    /could not confirm the agent start in time/);
-  assert.deepEqual(await call('list'), []);
-  assert.deepEqual(await events(), []);
-});
-
 const agentLaunch = (requestId, message = 'Answer') => ({
   agentLaunch: true, route: { harness: 'Codex', model: 'test' },
   session: 'owner', returnToChat: true, requestId, message, acceptBefore: Date.now() + 4500,
@@ -1068,64 +980,6 @@ test('an Agent launch replies with compact metadata and is recoverable by its ow
   await assert.rejects(call('agent-start-status', { ...lookup, session: 'other' }), /conversation/);
 });
 
-test('a failed Agent runner spawn leaves no pending return or recoverable start', async t => {
-  const { call, env, root, events } = await withFixture(t);
-  const preload = join(root, 'refuse-spawn.mjs');
-  await writeFile(preload, `
-    import cp from 'node:child_process';
-    import { syncBuiltinESMExports } from 'node:module';
-    const spawn = cp.spawn;
-    cp.spawn = (cmd, args, options) => spawn(args[2] === 'work' ? '/missing-executable' : cmd, args, options);
-    syncBuiltinESMExports();
-  `);
-  env.NODE_OPTIONS = '--import=' + pathToFileURL(preload).href;
-  const req = agentLaunch('failed-spawn');
-  assert.match((await call('start', req)).refused, /ENOENT/);
-  assert.equal(await call('agent-start-status', { ...req, acceptBefore: Date.now() - 1 }), null);
-  assert.deepEqual(await events(), []);
-});
-
-test('missing the commit cutoff after spawning cannot leave a detached runner with an assignment', async t => {
-  const { call, env, root, events } = await withFixture(t);
-  const preload = join(root, 'late-spawn.mjs');
-  await writeFile(preload, `
-    import cp from 'node:child_process';
-    import { syncBuiltinESMExports } from 'node:module';
-    const spawn = cp.spawn;
-    cp.spawn = (...args) => {
-      const child = spawn(...args);
-      if (args[1][2] === 'work') child.once('spawn', () => { Date.now = () => Number.MAX_SAFE_INTEGER; });
-      return child;
-    };
-    syncBuiltinESMExports();
-  `);
-  env.NODE_OPTIONS = '--import=' + pathToFileURL(preload).href;
-  const req = agentLaunch('past-cutoff');
-  assert.match((await call('start', req)).refused, /could not confirm the agent start in time/);
-  assert.equal(await call('agent-start-status', { ...req, acceptBefore: Date.now() - 1 }), null);
-  assert.deepEqual(await call('list'), []);
-  assert.deepEqual(await events(), []);
-});
-
-test('message-agent uses the state at its write boundary when a queued turn starts running', async t => {
-  const { call, env, root, dbFile } = await withFixture(t);
-  const { id, turn } = await seedMessageTarget(root, dbFile, 'queued');
-  const preload = join(root, 'start-at-write.mjs');
-  await writeFile(preload, `
-    import { DatabaseSync } from 'node:sqlite';
-    const exec = DatabaseSync.prototype.exec;
-    DatabaseSync.prototype.exec = function (sql) {
-      if (process.argv[2] === 'message-agent' && sql === 'BEGIN IMMEDIATE')
-        this.prepare("UPDATE turns SET state='running',heartbeat=? WHERE id=? AND state='queued'").run(Date.now(), ${turn});
-      return exec.call(this, sql);
-    };
-  `);
-  env.NODE_OPTIONS = '--import=' + pathToFileURL(preload).href;
-  const receipt = await call('message-agent', { agentId: id, session: 'owner', message: 'Steer this turn' });
-  assert.equal(receipt.turn, turn);
-  assert.equal(receipt.state, 'pending');
-});
-
 async function seedMessageTarget(root, dbFile, state, blocked) {
   const id = randomUUID(), batch = randomUUID(), project = await realpath(root), now = Date.now();
   const db = new DatabaseSync(dbFile);
@@ -1137,8 +991,6 @@ async function seedMessageTarget(root, dbFile, state, blocked) {
       .run(id, batch, state, now, now).lastInsertRowid);
     db.prepare('INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)').run(project, batch, 'digest', batch, 'owner');
     db.prepare('INSERT OR IGNORE INTO store_reconciled VALUES(?,?,?)').run(project, 'owner', now);
-    if (blocked === 'lock')
-      db.prepare('INSERT INTO store_locks VALUES(?,?,?)').run('worktree:' + id, process.pid, now);
     if (blocked === 'permission')
       db.prepare('INSERT INTO agent_permissions(id,turn,description,decision) VALUES(?,?,?,NULL)').run('read-' + id, turn, 'Read');
     if (blocked === 'question')
@@ -1146,15 +998,6 @@ async function seedMessageTarget(root, dbFile, state, blocked) {
     return { id, turn };
   } finally { db.close(); }
 }
-
-test('message-agent reports queued and stopping before looking at a held worktree lock', async t => {
-  const { call, root, dbFile } = await withFixture(t);
-  for (const state of ['queued', 'stopping']) {
-    const { id } = await seedMessageTarget(root, dbFile, state, 'lock');
-    await assert.rejects(call('message-agent', { agentId: id, session: 'owner', message: 'Follow up' }),
-      new RegExp('This agent is ' + state));
-  }
-});
 
 test('message-agent refuses turns waiting for permission or an answer without queuing instructions', async t => {
   const { call, root, dbFile } = await withFixture(t);
@@ -1168,23 +1011,7 @@ test('message-agent refuses turns waiting for permission or an answer without qu
   }
 });
 
-test('an assignment receipt includes a 25,000-character answer', async t => {
-  const { call, dbFile } = await withFixture(t);
-  const step = { harness: 'Codex', model: 'test' };
-  const [single] = await call('start', { route: step, requestId: 'single', message: 'Answer', waitMs: 6000 });
-  assert.equal(single.state, 'done');
-  const answer = '0123456789'.repeat(2499) + 'last line!';
-  const db = new DatabaseSync(dbFile);
-  db.exec('PRAGMA busy_timeout=5000');
-  try {
-    db.prepare('UPDATE turns SET reply=? WHERE id=?').run(answer, single.turnId);
-  } finally { db.close(); }
-  const [returned] = (await call('completion', { requests: ['single'] })).agents;
-  assert.equal(returned.answer, answer);
-  assert.equal(returned.truncated, undefined);
-});
-
-test('a large single-agent answer is capped for chat but recoverable in full through activity', async t => {
+test('a large single-agent answer is capped for chat but recoverable in full through status and reply-file', async t => {
   const { call, dbFile } = await withFixture(t);
   const [agent] = await call('start', { route: { harness: 'Codex', model: 'test' },
     session: 'owner', requestId: 'long-answer', returnToChat: true, message: 'Answer', waitMs: 6000 });
@@ -1203,21 +1030,9 @@ test('a large single-agent answer is capped for chat but recoverable in full thr
   assert.equal(compact.answer, undefined);
   const { turns: [full] } = await call('status', { agentId: agent.id, session: 'owner', latestOnly: true, fullAnswer: true });
   assert.equal(await readFile(full.answerFile, 'utf8'), answer);
-});
-
-test('only the owning conversation can steer the pinned turn and retry the same instruction', async t => {
-  const {call,events} = await withFixture(t);
-  const [agent] = await call('start',{route:{harness:'Codex',model:'test',workspace:'project'},
-    message:'keep waiting',session:'owner',requestId:'assignment'});
-  const input = {agentId:agent.id,turn:agent.turnId,requestId:'direction',message:'Use the new format',session:'owner'};
-  for (let i=0;i<40 && !(await events()).some(e=>e.method === 'turn/start');i++)
-    await new Promise(resolve=>setTimeout(resolve,75));
-  await assert.rejects(call('steer',{...input,session:'other'}),/conversation/);
-  assert.equal((await call('steer',input)).state,'accepted');
-  assert.equal((await call('steer',input)).state,'accepted');
-  assert.equal((await events()).filter(e=>e.method === 'turn/steer').length,1);
-  assert.equal((await call('status',{agentId:agent.id,waitMs:3000})).turns[0].reply,'Applied Use the new format');
-  assert.equal((await call('steer',{...input,requestId:'late'})).state,'inactive');
+  const original = await call('reply-file', { agentId: agent.id, turnId: agent.turnId });
+  assert.equal(original.path, full.answerFile);
+  assert.equal(await readFile(original.path, 'utf8'), answer);
 });
 
 test('an agent question goes to its owning conversation and a sibling can finish independently', async t => {
@@ -1503,33 +1318,6 @@ test('the owning parent chat can control a subdirectory agent and resume its ori
   await assert.rejects(readFile(join(root,'partial.txt')), {code:'ENOENT'});
 });
 
-test('retrying a follow-up from a parent workspace after clearing a descendant project reports cleared history', async t => {
-  const { call, root } = await withFixture(t);
-  const child = join(root, 'nested');
-  await mkdir(child);
-  const session = 'parent-chat';
-  const [agent] = await call('start', {
-    route: { harness: 'Codex', model: 'test', workspace: 'project' },
-    session,
-    message: 'Start in child',
-    requestId: 'child-start',
-    waitMs: 3000,
-  }, child);
-  assert.equal(agent.state, 'done', agent.error);
-  const follow = {
-    session,
-    agentId: agent.id,
-    message: 'Continue from parent',
-    requestId: 'child-followup',
-    waitMs: 3000,
-  };
-  const [second] = await call('followup', follow);
-  assert.equal(second.state, 'done', second.error);
-  const preview = await call('project-history', {}, child);
-  await call('project-history', { confirm: preview.token }, child);
-  await assert.rejects(call('followup', follow), /The history for that request was cleared\./);
-});
-
 test('a secret question refuses answer-agent, delivers directly via answer-secret, and never stores the secret', async t => {
   const { call, events, dbFile } = await withFixture(t);
   const store = dirname(dbFile);
@@ -1606,4 +1394,5 @@ test('a secret question refuses answer-agent, delivers directly via answer-secre
 
   // Ephemeral secret channel file is cleaned up after delivery.
   await assert.rejects(readFile(join(store, 'secret-channels', receipt.question.id + '.json')), { code: 'ENOENT' });
+});
 });

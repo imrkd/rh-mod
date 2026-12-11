@@ -215,7 +215,7 @@ export async function rehearse(base, interactive, { writer = false } = {}) {
   const agentBinary = writer === 'agy-project' ? 'agy' : writer ? writer.toLowerCase() : 'opencode';
   for (const binary of ['node', 'claude', agentBinary])
     if (!which(binary)) throw Error('Install ' + binary + ' to use the no-cost walkthrough.');
-  const options = { latency: 4100, journey: true };
+  const options = { latency: 1500, journey: true };
   await configured(base, options, async (repo, env) => {
     if (!interactive || process.env.COLORTERM)
       env.COLORTERM = interactive ? process.env.COLORTERM : 'truecolor';

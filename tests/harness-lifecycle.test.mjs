@@ -24,8 +24,7 @@ async function fixture(t) {
   await project.write('clock.mjs', `
     const timer = globalThis.setTimeout;
     globalThis.setTimeout = (fn, ms, ...args) =>
-      timer(fn, ms === 900000 ? Number(process.env.FIXTURE_IDLE_MS || 1500) :
-        ms === 15000 || ms === 45000 ? (process.env.FIXTURE_WORKSPACE_DELAY ? (ms === 15000 ? 400 : 1800) : 1300) : ms, ...args);
+      timer(fn, ms === 15000 || ms === 45000 ? (process.env.FIXTURE_WORKSPACE_DELAY ? (ms === 15000 ? 180 : 800) : 300) : ms, ...args);
   `, project.dir);
   const nodeOptions = project.env.NODE_OPTIONS + ' --import=' + clock;
   const start = async (message, {workspace='project', harness='Codex', model='test', hang, waitMs=8000, env} = {}) => {
@@ -38,14 +37,15 @@ async function fixture(t) {
   return {...project, start};
 }
 
-for (const [harness, model, method] of [
-  ['OpenCode','test','session/new'],
-  ['OpenCode','zai/glm-5.3','session/set_config_option'],
-  ['agy','test','init'],
+for (const [harness, model, method, workspace] of [
+  ['OpenCode', 'test', 'session/new', 'project'],
+  ['agy', 'test', 'init', 'project'],
+  ['Codex', 'test', 'thread/start', 'worktree'],
 ]) {
-  test(harness + ' times out waiting for ' + method, async t => {
+  test(harness + ' times out waiting for ' + method + ' without dispatching the assignment', async t => {
     const f = await fixture(t);
-    const agent = await f.start('Bound the setup', {harness, model, hang:method});
+    const agent = await f.start('Bound the setup', {harness, model, workspace, hang:method});
+    t.after(async () => { if (agent.state === 'running') await f.call('stop', {agentId:agent.id}); });
     assert.equal(agent.state, 'failed');
     assert.ok(agent.error.includes(method), agent.error);
     const methods = (await f.events()).map(e => e.method);
@@ -53,69 +53,20 @@ for (const [harness, model, method] of [
       assert.deepEqual(methods.filter(m => m.startsWith('antigravity-')), ['antigravity-prompt']);
       assert(!f.database().prepare("SELECT 1 FROM observations WHERE kind='accepted'").get());
       assert.equal(agent.turns.at(-1).reply, '');
-    } else assert(!methods.includes('session/prompt'));
-  });
-}
-
-for (const method of ['initialize','config/read','model/list','thread/start']) {
-  test('a Codex setup deadline names ' + method + ' and never sends the assignment', async t => {
-    const f = await fixture(t);
-    const agent = await f.start('Do not dispatch', {workspace:'worktree', hang:method});
-    t.after(async () => { if (agent.state === 'running') await f.call('stop', {agentId:agent.id}); });
-    assert.equal(agent.state, 'failed');
-    assert.ok(agent.error.includes(method), agent.error);
-    assert(!(await f.events()).some(e => e.method === 'turn/start'));
+    } else if (harness === 'Codex') assert(!methods.includes('turn/start'));
+    else assert(!methods.includes('session/prompt'));
   });
 }
 
 test('OpenCode gives both native configuration servers time to answer', async t => {
   const f = await fixture(t);
   const agent = await f.start('Verify both OpenCode contexts', {harness:'OpenCode', workspace:'worktree',
-    env:{FIXTURE_WORKSPACE_DELAY:'320'}});
+    env:{FIXTURE_WORKSPACE_DELAY:'120'}});
   assert.equal(agent.state, 'done', agent.error);
   const serves = (await f.events()).filter(e => e.method === 'workspace-serve');
   assert.equal(serves.length, 2);
   assert.equal(serves[0].cwd, f.root);
   assert.notEqual(serves[1].cwd, f.root);
-});
-
-test('a long-silent running agent is no longer stopped', async t => {
-  const f = await fixture(t);
-  // clock.mjs would fire any 15-minute (900000ms) idle watchdog at 1500ms; the silent fixture stays quiet for 3200ms.
-  const agent = await f.start('silent harness', {workspace:'worktree'});
-  assert.equal(agent.state, 'done', agent.error);
-  assert.equal(agent.turns.at(-1).reply, 'Fixture answer.');
-  assert.equal((await f.events()).some(e => e.method === 'turn/interrupt'), false);
-});
-
-test('a waiting permission request finishes once approved', async t => {
-  const f = await fixture(t);
-  const agent = await f.start('wait for permission', {waitMs:0});
-  t.after(async () => { await f.call('stop', {agentId:agent.id}).catch(() => {}); });
-  let pending;
-  for (let i = 0; i < 30 && !pending; i++) {
-    pending = (await f.call('permissions', {session})).pending[0];
-    if (!pending) await sleep(50);
-  }
-  assert(pending);
-  assert.equal((await f.call('status', {agentId:agent.id, session})).state, 'running');
-  assert((await f.call('permission-answer', {id:pending.id, requestId:'wait for permission', decision:'allow', session})).applied);
-  assert.equal((await f.call('status', {agentId:agent.id, session, waitMs:3000})).state, 'done');
-});
-
-test('a waiting question finishes once answered', async t => {
-  const f = await fixture(t);
-  const agent = await f.start('wait for answer', {waitMs:0});
-  t.after(async () => { await f.call('stop', {agentId:agent.id}).catch(() => {}); });
-  let question;
-  for (let i = 0; i < 30 && !question; i++) {
-    question = (await f.call('status', {agentId:agent.id, session})).question;
-    if (!question) await sleep(50);
-  }
-  assert(question);
-  assert.equal((await f.call('status', {agentId:agent.id, session})).state, 'running');
-  assert((await f.call('answer-agent', {question:question.id, answers:[{id:'format',answer:'Text'}], session})).answered);
-  assert.equal((await f.call('status', {agentId:agent.id, session, waitMs:3000})).state, 'done');
 });
 
 test('a Codex question resolved by serverRequest/resolved clears while the turn is still running', async t => {

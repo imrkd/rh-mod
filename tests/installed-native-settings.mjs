@@ -273,7 +273,7 @@ export async function check(harness) {
 
 async function main() {
   const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(MODELS);
-  for (const name of names) await check(name);
+  await Promise.all(names.map((name) => check(name)));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

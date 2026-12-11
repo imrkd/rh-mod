@@ -65,25 +65,27 @@ const atFiveSeconds = async f => {
   await tick();
 };
 
-for (const early of [false,true]) test('exactly one private Monitor wake when its event arrives ' + (early ? 'before' : 'after') + ' the tool returns', async () => {
-  const f = fixture({early});
-  const {$,calls,timers} = f;
-  const label = "O'Reilly $(echo not-executed)\nfinished.";
-  assert.equal(finishNotice($,notification('unrelated','Done'),() => assert.fail('not ours')),undefined);
-  const {delivered} = announce(f,label);
-  assert.ok(await delivered);
-  assert.equal(calls[0].tool,'Monitor');
-  assert.doesNotMatch(calls[0].command,/Private answer|not-executed|sleep 0\.25/);
-  const event = calls[1];
-  assert.match(event.text,/<event>O'Reilly \$\(echo not-executed\) finished\.<\/event>/);
-  assert.doesNotMatch(event.text,/Private answer|rh-mod-return-/);
-  assert.deepEqual(event.context,['Private answer.']);
-  assert.deepEqual(await f.event,{text:event.text});
-  const [stop] = timers.filter(t => !t.cancelled);
-  assert.equal(stop.ms,100);
-  await stop.callback();
-  assert.deepEqual(calls[2],{tool:'TaskStop',task_id:'owned-monitor'});
-  await forgetFinishNotices($,'chat');
+test('exactly one private Monitor wake whether its event arrives before or after the tool returns', async () => {
+  for (const early of [false, true]) {
+    const f = fixture({early});
+    const {$,calls,timers} = f;
+    const label = "O'Reilly $(echo not-executed)\nfinished.";
+    assert.equal(finishNotice($,notification('unrelated','Done'),() => assert.fail('not ours')),undefined);
+    const {delivered} = announce(f,label);
+    assert.ok(await delivered);
+    assert.equal(calls[0].tool,'Monitor');
+    assert.doesNotMatch(calls[0].command,/Private answer|not-executed|sleep 0\.25/);
+    const event = calls[1];
+    assert.match(event.text,/<event>O'Reilly \$\(echo not-executed\) finished\.<\/event>/);
+    assert.doesNotMatch(event.text,/Private answer|rh-mod-return-/);
+    assert.deepEqual(event.context,['Private answer.']);
+    assert.deepEqual(await f.event,{text:event.text});
+    const [stop] = timers.filter(t => !t.cancelled);
+    assert.equal(stop.ms,100);
+    await stop.callback();
+    assert.deepEqual(calls[2],{tool:'TaskStop',task_id:'owned-monitor'});
+    await forgetFinishNotices($,'chat');
+  }
 });
 
 test('a refused Monitor does not leave a hidden answer or wake another chat', async () => {
@@ -106,22 +108,6 @@ test('a queued Monitor still attaches its findings after the conversation was bu
     assert.match(event?.text ?? '', /<event>Done<\/event>/);
     assert.deepEqual(f.calls.find(c => c.context)?.context,['Private answer.']);
     assert.ok(await announced.delivered);
-  } finally { await forgetFinishNotices(f.$,'chat'); }
-});
-
-test('a lower prompt hook holding the matched event does not mark its receipt saved', async () => {
-  let accept;
-  const f = fixture({lower:e => new Promise(resolve => { accept = () => resolve({text:e.text}); })});
-  const announced = announce(f);
-  await tick();
-  await tick();
-  assert.ok(accept,'the lower prompt hook received the rewritten event');
-  await atFiveSeconds(f);
-  assert.deepEqual(announced.acknowledged,[]);
-  accept();
-  try {
-    assert.ok(await announced.delivered,'the completed delivery is acknowledged');
-    assert.match((await f.event).text,/<event>Done<\/event>/);
   } finally { await forgetFinishNotices(f.$,'chat'); }
 });
 

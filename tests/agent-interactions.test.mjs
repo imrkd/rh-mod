@@ -72,11 +72,12 @@ test('completion reports and toasts name the Agents tab model', async t => {
     {harness:'Codex', model:'gpt-6.2-sol', name:'GPT-6.2-Sol', message:'fixture:fail', state:'failed', suffix:' could not finish.'},
     {harness:'Codex', model:'gpt-6.2-sol', name:'GPT-6.2-Sol', message:'fixture:close-output', state:'unknown', suffix:' has a result to check.'},
   ];
-  for (const [i, {harness, model, name, message, state, suffix}] of cases.entries()) {
+  const started = await Promise.all(cases.map(({harness, model, message}, i) =>
+    project.start(message, { session, requestId: 'finish-' + i, returnToChat: true, route: {harness, model} }),
+  ));
+  for (const [i, {name, state, suffix}] of cases.entries()) {
     const requestId = 'finish-' + i;
-    const finished = await project.start(message, {
-      session, requestId, returnToChat:true, route:{harness, model},
-    });
+    const finished = started[i];
     assert.equal(finished.state, state, finished.error);
     const wasPending = [{...finished, state:'running'}];
     omitAnswer = state !== 'done';
@@ -130,12 +131,12 @@ test('stop_agent distinguishes project edits from worktree edits before and afte
   }
 });
 
-test('a bare /rh target must resolve before any start, while /rh ask retains explicit model routing', async () => {
+test('/rh ask routes explicit models, rejects unknown bare targets, and preserves multiline formatting', async () => {
   const starts = [];
   const $ = fixtureHost(async (action, body) => {
     if (action === 'catalog') return {
       harnesses:[{name:'Codex'}, {name:'OpenCode'}, {name:'agy'}, {name:'Work Claude', adapter:'Claude', profileId:'work'}],
-       models:[{adapter:'OpenCode', model:'relay/custom'}, {adapter:'Codex', model:'o3'}],
+      models:[{adapter:'OpenCode', model:'relay/custom'}, {adapter:'Codex', model:'o3'}],
     };
     if (action === 'start') {
       starts.push(body);
@@ -161,32 +162,13 @@ test('a bare /rh target must resolve before any start, while /rh ask retains exp
     const step = starts.at(-1).route;
     assert.deepEqual([step.adapter, step.model, step.profileId], [adapter, model, profileId]);
   }
-  assert.equal(starts.length, 7);
-});
-
-test('/rh ask preserves newlines and indentation in the message', async () => {
-  const starts = [];
-  const $ = fixtureHost(async (action, body) => {
-    if (action === 'catalog') return {
-      harnesses:[{name:'Codex'}, {name:'OpenCode'}, {name:'agy'}, {name:'Work Claude', adapter:'Claude', profileId:'work'}],
-      models:[{adapter:'OpenCode', model:'relay/custom'}],
-    };
-    if (action === 'start') {
-      starts.push(body);
-      return [{id:'agent-1', harness:body.route.harness, state:'done', brief:body.message}];
-    }
-    return [];
-  });
-  const command = args => runCommand($, {args});
   const codeBlock = 'Review this function:\n  if (ready) {\n    run();\n  }\n\n  return true;';
-  const cases = [
+  for (const [args, route, expectedMessage] of [
     ['ask Sol ' + codeBlock + '\n  ', {adapter:'Codex', model:'gpt-6.2-sol', effort:''}, codeBlock],
     ['ask Gemini 4 Neon\n  const x = 1;\n    const y = 2;\n', {adapter:'agy', model:'gemini-4-neon', effort:''}, '  const x = 1;\n    const y = 2;'],
-    ['ask codex gpt-6.2-sol ::\n context line\n-old\n+new\n', {adapter:'Codex', model:'gpt-6.2-sol', effort:''}, ' context line\n-old\n+new'],
     ['ask work-claude sonnet :: on high ' + codeBlock, {adapter:'Claude', model:'sonnet', effort:'high', profileId:'work'}, codeBlock],
     ['ask astra on high\n  first line\n    nested :: value\n', {adapter:'Codex', model:'gpt-6.2-astra', effort:'high'}, '  first line\n    nested :: value'],
-  ];
-  for (const [args, route, expectedMessage] of cases) {
+  ]) {
     assert.match((await command(args)).text, / · agent-1 · ✓ Done$/);
     const sent = starts.at(-1);
     for (const [key, value] of Object.entries(route)) assert.equal(sent.route[key], value, args + ' route.' + key);

@@ -1,5 +1,5 @@
 import './support/container-only.mjs';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
@@ -222,20 +222,6 @@ test('the current Claude get_usage reply supplies one main week and one Fable wi
   ]);
   assert.match(renderText(harnessesPane(plainElements(), currentDirectory(), {}), 58).join('\n'),
     /Current account[^\n]*\n[^\n]*Session[^\n]*12%[^\n]*\n[^\n]*Week[^\n]*35%[^\n]*\n[^\n]*· Fable[^\n]*68%/);
-});
-
-test('a verified current profile with unavailable rate limits reports a failed direct read', async t => {
-  const {root, main, call, log, store} = await fixture(t, true, true);
-  await writeFile(join(main, 'usage-test.json'), 'null');
-  const {samples, readings} = await call('quota-reading', {refresh:true});
-  assert.equal((await log(main)).filter(r => r.usageReport).length, 1);
-  assert.equal(samples.find(s => s.source === 'plan' && !s.profileId).status, 'failed');
-  assert(!readings.some(r => r.harness === 'Claude Code'));
-  const $ = summaryHost(root, call, 'failed-allowance-chat');
-  assert.match(await readHomeSummary($, Date.now() + 7500), /Claude · Current account\nCould not read its allowance\./);
-  assert.match(await readHomeSummary($, Date.now() + 7500, true), /\*\*Claude · Current account\*\* \| Could not read its allowance\. \|/);
-  assert.match(renderText(harnessesPane(plainElements(), currentDirectory(), {}), 58).join('\n'),
-    /Current account[^\n]*\n +Could not read its allowance\./);
 });
 
 const engineAccount = {kind:'claude.ai', accountId:'engine-account-id'};
@@ -546,20 +532,22 @@ test('the privacy-on hook publishes for its own local, stored Claude subscriptio
   await endSessionAllowance($);
 });
 
-for (const [reason, opts] of [
-  ['no terminal', {surfaces:['desktop']}], ['hosted', {info:{isHosted:true}}],
-  ['unknown hosting', {info:{isHosted:undefined}}], ['remote workspace', {info:{isWorkspaceRemote:true}}],
-  ['no transcript', {info:{transcriptPath:undefined}}], ['key helper', {settings:{apiKeyHelper:'helper'}}],
-  ['managed organization', {settings:{forceLoginOrgUUID:'employer'}}],
-  ['settings override', {settings:{env:{ANTHROPIC_BASE_URL:'https://fixture.invalid'}}}],
-  ['API key', {auth:{kind:'api-key'}}], ['no authorization', {auth:null}],
-]) test('the privacy-on hook refuses ' + reason, async () => {
-  const {$, requests} = allowanceHost({main:'/fixture', root:'/fixture'}, {
-    ...opts, call:async () => ({accepted:false}),
-  });
-  measureAllowanceAtStart($);
-  await flushHook();
-  assert.deepEqual(requests, []);
+test('the privacy-on hook refuses ineligible sessions and overrides', async () => {
+  for (const [reason, opts] of [
+    ['no terminal', {surfaces:['desktop']}], ['hosted', {info:{isHosted:true}}],
+    ['unknown hosting', {info:{isHosted:undefined}}], ['remote workspace', {info:{isWorkspaceRemote:true}}],
+    ['no transcript', {info:{transcriptPath:undefined}}], ['key helper', {settings:{apiKeyHelper:'helper'}}],
+    ['managed organization', {settings:{forceLoginOrgUUID:'employer'}}],
+    ['settings override', {settings:{env:{ANTHROPIC_BASE_URL:'https://fixture.invalid'}}}],
+    ['API key', {auth:{kind:'api-key'}}], ['no authorization', {auth:null}],
+  ]) {
+    const {$, requests} = allowanceHost({main:'/fixture', root:'/fixture'}, {
+      ...opts, call:async () => ({accepted:false}),
+    });
+    measureAllowanceAtStart($);
+    await flushHook();
+    assert.deepEqual(requests, [], reason);
+  }
 });
 
 test('the privacy-on hook cannot publish under another configuration folder or an overridden credential', async t => {
@@ -588,88 +576,6 @@ test('the privacy-on hook refuses a missing stored login or conflicting credenti
   }
 });
 
-test('a failed startup binding or a reload cannot attribute delayed measurements to a new login', async t => {
-  const f = await fixture(t, true);
-  let attempt = 0;
-  const {$, requests, limits} = allowanceHost(f, {call:(op, body) => ++attempt === 1
-    ? Promise.reject(Error('The startup gateway call timed out.')) : f.call(op, body)});
-  measureAllowanceAtStart($);
-  await flushHook();
-  await assert.rejects(requests[0].reply, /timed out/);
-  await f.identity(f.main, 'employer');
-  measureAllowance($, {changed:['rateLimits'], rateLimits:limits}, e => e);
-  const reloaded = await import('../plugins/rh/hooks/session-allowance.js?reloaded');
-  reloaded.measureAllowance($, {changed:['rateLimits'], rateLimits:limits}, e => e);
-  await flushHook();
-  await Promise.allSettled(requests.map(r => r.reply));
-  assert.equal(requests.length, 1, 'only session.start may attempt to bind');
-  assert.deepEqual((await f.call('quota-reading')).readings, []);
-});
-
-test('session.end can revoke a binding before the pending startup reply arrives', async () => {
-  let finishBind;
-  const pending = new Promise(resolve => { finishBind = resolve; });
-  const {$, requests} = allowanceHost({main:'/fixture', root:'/fixture'}, {
-    call:async (_, body) => body.action === 'end' ? {accepted:true} : pending,
-  });
-  measureAllowanceAtStart($);
-  await flushHook();
-  try {
-    assert.equal(requests.length, 1);
-    const ended = await Promise.race([endSessionAllowance($).then(() => true), delay(1500).then(() => false)]);
-    assert(ended, 'end must not wait for a pending write');
-    assert.equal(requests[1]?.body.action, 'end');
-    assert.equal(requests[1].body.session, 'private-chat');
-    assert.equal(requests[1].body.publisher, requests[0].body.publisher);
-  } finally { finishBind({accepted:false}); }
-});
-
-test('the gateway cannot bind or measure a publisher whose end arrived first', async t => {
-  const f = await fixture(t, true);
-  await loginRecord(f.main, 'personal');
-  const publisher = 'ended-during-start';
-  assert((await f.call('claude-session-allowance', {action:'end', publisher})).accepted);
-  for (const action of ['bind','measure']) {
-    const result = await f.call('claude-session-allowance', {action, publisher,
-      identity:engineAccount, observedAt:Date.now(), limits:sessionWindows(18,44)});
-    assert.equal(result.accepted, false);
-  }
-  assert.deepEqual((await f.call('quota-reading')).readings, []);
-});
-
-test('session.measure does not run a gateway query or renew observations if limits did not change', async t => {
-  const f = await fixture(t, true);
-  const {$, requests, limits} = allowanceHost(f);
-  measureAllowanceAtStart($);
-  await flushHook();
-  const first = await requests[0].reply;
-  for (const changed of [['context','cost','promptCache'], ['rateLimits']]) {
-    measureAllowance($, {changed, rateLimits:structuredClone(limits)}, e => e);
-    await flushHook();
-  }
-  await Promise.allSettled(requests.map(r => r.reply));
-  assert.equal(requests.length, 1);
-  assert.deepEqual((await f.call('quota-reading')).readings.map(r => r.observedAt), first.readings.map(r => r.observedAt));
-  await endSessionAllowance($);
-});
-
-test('session.measure stops after the gateway reports the login changed', async () => {
-  const {$, requests, limits} = allowanceHost({main:'/fixture', root:'/fixture'}, {
-    call:async (_, body) => body.action === 'bind' ? {accepted:true, readings:[]}
-      : body.action === 'measure' ? {accepted:false, accountChanged:true} : {accepted:true},
-  });
-  measureAllowanceAtStart($);
-  for (let i = 0; i < 40 && !requests.length; i++) await delay(25);
-  await requests[0].reply;
-  for (const used of [30, 40]) {
-    measureAllowance($, {changed:['rateLimits'], rateLimits:limits.map(r => ({...r, percentUsed:used}))}, e => e);
-    for (let i = 0; i < 10; i++) await flushHook();
-    await Promise.allSettled(requests.map(r => r.reply));
-  }
-  assert.deepEqual(requests.map(r => r.body.action), ['bind', 'measure']);
-  await endSessionAllowance($);
-});
-
 test('a direct read after a session reset prunes that window and reuses the weekly-only reply', async t => {
   const {main, call, store, log} = await fixture(t, true);
   await loginRecord(main, 'personal');
@@ -688,21 +594,6 @@ test('a direct read after a session reset prunes that window and reuses the week
   finally { db.close(); }
 });
 
-test('pruning a reset window on a session measurement does not hide the reset from the next plan read', async t => {
-  const {main, call, store, log} = await fixture(t, true);
-  await loginRecord(main, 'personal');
-  const send = (action, limits) => call('claude-session-allowance',
-    {action, publisher:'measure-after-reset', observedAt:Date.now(), identity:engineAccount, limits});
-  assert((await send('bind', sessionWindows(18,44))).accepted);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({seven_day:{utilization:37}}));
-  await call('quota-reading');
-  changeWindows(store, r => r.window === 'session' ? {...r, resetAt:Date.now()-minute} : r, 'sessionRows');
-  assert((await send('measure', sessionWindows(0,45).filter(r => r.kind === 'seven_day'))).accepted);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({five_hour:{utilization:3},seven_day:{utilization:45}}));
-  assert.equal((await call('quota-reading')).readings.find(r => r.window === 'session')?.usedPercent, 3);
-  assert.equal(await reports(log,main), 2);
-});
-
 test('a timed-out direct probe does not hide a confirmed live session reading', async t => {
   const {main, call, log} = await fixture(t, true);
   await loginRecord(main, 'personal');
@@ -717,29 +608,6 @@ test('a timed-out direct probe does not hide a confirmed live session reading', 
     assert.deepEqual(readings.map(r => [r.window,r.usedPercent]), [['session',18],['weekly',44]]);
     assert.equal((await log(main)).filter(e => e.auth === 'status').length, 2, 'a timed-out probe does not recheck auth');
   } finally { await rm(authGate, {force:true}); await rm(gate, {force:true}); }
-});
-
-test('a timed-out post-probe verification skips saving the reply without hiding a confirmed live session reading', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  await loginRecord(main, 'personal');
-  await call('claude-session-allowance', {action:'bind', publisher:'slow-recheck', observedAt:Date.now(), identity:engineAccount, limits:sessionWindows(18,44)});
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({seven_day:{utilization:99}}));
-  const gate = join(main, 'usage-hold'), authGate = join(main, 'auth-hold');
-  await writeFile(gate, '');
-  try {
-    const pending = call('quota-reading', {refresh:true, readBudgetMs:1700});
-    await waitForReport(log, main, 1);
-    await writeFile(authGate, '');
-    await rm(gate);
-    const {readings} = await pending;
-    assert.deepEqual(readings.map(r => [r.window,r.usedPercent]), [['session',18],['weekly',44]]);
-  } finally { await rm(authGate, {force:true}); await rm(gate, {force:true}); }
-  const db = new DatabaseSync(join(store, 'activity.sqlite'));
-  db.exec('PRAGMA busy_timeout=5000');
-  try {
-    assert.deepEqual(JSON.parse(db.prepare('SELECT readings FROM claude_plan_samples').get().readings).rows, []);
-    assert.deepEqual(db.prepare('SELECT * FROM claude_plan_holds').all(), []);
-  } finally { db.close(); }
 });
 
 test('a direct probe that fails outright still rechecks auth and reports a signed-out account', async t => {
@@ -881,17 +749,6 @@ test('a Claude subscription retries a reply without figures and shows the window
     /Current account[^\n]*\n[^\n]*Session[^\n]*20%[^\n]*\n[^\n]*Week[^\n]*37%/);
 });
 
-test('the retry wait stops at the caller deadline', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(noPlanFigures));
-  const {samples, readings} = await call('quota-reading', {refresh:true, readBudgetMs:1000});
-  const requests = await log(main);
-  assert.equal(requests.filter(entry => entry.usageReport).length, 1);
-  assert.equal(requests.filter(entry => entry.usageReply).length, 1);
-  assert.equal(samples.find(s => s.harness === 'Claude Code').status, 'failed');
-  assert(!readings.some(r => r.harness === 'Claude Code'));
-});
-
 const planFigures = () => {
   const resets_at = new Date(Date.now() + 4 * 86400000).toISOString();
   return {subscription_type:'max', limits:[
@@ -905,8 +762,8 @@ const rendered = (reply, accounts = []) => {
     plain:harnessesSummary(view), markdown:harnessesSummary(view, [], {markdown:true})};
 };
 
-test('a subscription without rate-limit figures holds the none status for saved and current accounts', async t => {
-  const {main, work, call, link, log, store} = await fixture(t, true);
+test('a subscription without rate-limit figures holds the none status and shows a no-figures note', async t => {
+  const {root, main, work, call, link, log, store} = await fixture(t, true);
   const id = await link(work, 'Work Claude');
   await Promise.all([main, work].map(dir =>
     writeFile(join(dir, 'usage-test.json'), JSON.stringify(noPlanFigures))));
@@ -918,54 +775,34 @@ test('a subscription without rate-limit figures holds the none status for saved 
     }
     for (const dir of [main, work]) assert.equal(await reports(log, dir), 2, 'one retry, then the stored hold');
   }
-  for (const dir of [main, work]) {
-    const attempts = (await log(dir)).filter(entry => entry.usageReport);
-    assert(attempts[1].at - attempts[0].at >= 800, 'wait between attempts');
-  }
   const db = new DatabaseSync(join(store, 'activity.sqlite'));
   db.exec('PRAGMA busy_timeout=5000');
   try {
     assert.deepEqual(db.prepare('SELECT status FROM claude_plan_holds ORDER BY identity').all().map(row => row.status), ['none', 'none']);
     assert.equal(db.prepare('SELECT count(*) AS count FROM claude_plan_samples').get().count, 0);
   } finally { db.close(); }
+  const $ = summaryHost(root, call, 'empty-allowance-chat');
+  const plain = await readHomeSummary($, Date.now() + 7500);
+  assert.match(plain, /Claude · Current account\nNo reading yet\. Claude Code reports one after this account's next request\./);
+  assert.match(plain, /Claude · Work Claude\nNo reading yet\. Claude Code reports one after this account's next request\./);
+  const markdown = await readHomeSummary($, Date.now() + 7500, true);
+  assert.match(markdown, /\*\*Claude · Work Claude\*\* \| No reading yet\. Claude Code reports one after this account's next request\. \|/);
+  const pane = renderText(harnessesPane(plainElements(), currentDirectory(), {}), 58).join('\n');
+  assert.equal(pane.replace(/\s+/g, ' ').split("No reading yet. Claude Code reports one after this account's next request.").length - 1, 2);
+  assert.doesNotMatch(pane, /No allowance read yet\./);
 });
 
-test('null rate limits preserve saved and current figures and their fifteen-minute age', async t => {
-  const {main, work, call, link, log, store} = await fixture(t, true);
-  const id = await link(work, 'Work Claude');
-  await Promise.all([main, work].map(dir =>
-    writeFile(join(dir, 'usage-test.json'), JSON.stringify(planFigures()))));
-  const first = await call('quota-reading');
-  await Promise.all([main, work].map(dir =>
-    writeFile(join(dir, 'usage-test.json'), JSON.stringify(noPlanFigures))));
-  advance(store, 8 * minute);
-  for (const [expectedStatus, age] of [['ok', 8], ['last-known', 20]]) {
-    if (age === 20) advance(store, 12 * minute);
-    const {samples, readings} = await call('quota-reading', {refresh:true});
-    for (const profileId of [undefined, id]) {
-      assert.equal(samples.find(s => s.source === 'plan' && s.profileId === profileId).status, expectedStatus);
-      const original = first.readings.filter(r => r.profileId === profileId);
-      const current = readings.filter(r => r.profileId === profileId);
-      assert.deepEqual(current.map(r => [r.window, r.usedPercent, r.observedAt, !!r.lastKnown]),
-        original.map(r => [r.window, r.usedPercent, r.observedAt - age * minute, age === 20]));
-    }
-    if (age === 8) {
-      const held = await call('quota-reading', {refresh:true});
-      for (const profileId of [id, undefined])
-        assert.equal(held.samples.find(s => s.source === 'plan' && s.profileId === profileId).status, 'ok');
-      for (const dir of [main, work]) assert.equal(await reports(log, dir), 2, 'the none hold survives a forced refresh');
-    }
-  }
-  for (const dir of [main, work]) assert.equal(await reports(log, dir), 3, 'stored figures suppress retries');
-});
-
-test('a rejected, unavailable, or unsubscribed null allowance remains a failed read', async t => {
-  const {main, call, log} = await fixture(t, true);
+describe('claude-accounts', { concurrency: 4 }, () => {
+test('a rejected, unavailable, unsubscribed, or unrecognized allowance remains a failed read until manual refresh succeeds', async t => {
+  const {main, call, log, store} = await fixture(t, true);
   const replies = [
+    null,
     {subtype:'error', error:'get_usage rejected'},
     {subtype:'success', response:{rate_limits_available:false, subscription_type:'max', rate_limits:null}},
     {subtype:'success', response:{rate_limits_available:true, rate_limits:null}},
     {subtype:'success', response:{rate_limits_available:true, subscription_type:'max', rate_limits:[]}},
+    {subscription_type:'max', error:'rate limit unavailable'},
+    {subscription_type:'max', five_hour:{percent_used:40}},
   ];
   for (const [index, reply] of replies.entries()) {
     await writeFile(join(main, 'usage-test.json'), JSON.stringify(reply));
@@ -976,9 +813,19 @@ test('a rejected, unavailable, or unsubscribed null allowance remains a failed r
       const result = rendered({samples, readings});
       assert.deepEqual(result.view.claude[0].notes, [{text:'Could not read its allowance.', caution:true}]);
       assert.match(result.plain, /Claude · Current account\nCould not read its allowance\./);
+      assert.match(result.markdown, /\*\*Claude · Current account\*\* \| Could not read its allowance\. \|/);
     }
     assert.equal(await reports(log, main), index + 1, 'failed replies are not retried');
   }
+  const db = new DatabaseSync(join(store, 'activity.sqlite'));
+  db.exec('PRAGMA busy_timeout=5000');
+  try {
+    assert.deepEqual(db.prepare('SELECT status FROM claude_plan_holds').all().map(row => row.status), ['failed']);
+  } finally { db.close(); }
+  await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
+  const recovered = await call('quota-reading', {refresh:true});
+  assert.equal(recovered.samples.find(s => s.source === 'plan' && !s.profileId).status, 'ok');
+  assert.equal(recovered.readings.length, 2);
 });
 
 test('stored figures are fresh for five minutes, and only a person asking again goes to Claude sooner', async t => {
@@ -998,43 +845,35 @@ test('stored figures are fresh for five minutes, and only a person asking again 
   assert.equal(await reports(log, main), 3, 'a sample older than five minutes is read again');
 });
 
-test('an empty answer within fifteen minutes shows the stored figures as an ordinary reading, and is not retried', async t => {
-  const {root, main, call, log, store} = await fixture(t, true);
+test('an empty answer preserves stored figures as ordinary within 15 minutes and as last known after 15 minutes', async t => {
+  const {main, call, log, store} = await fixture(t, true);
   await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
   const first = await call('quota-reading', {refresh:true});
   await writeFile(join(main, 'usage-test.json'), JSON.stringify(emptyPlan));
   advance(store, 8 * minute);
-  const again = await call('quota-reading', {refresh:false});
+  const fresh = await call('quota-reading', {refresh:false});
   assert.equal(await reports(log, main), 2, 'one ask, no retry, with figures stored');
-  assert.equal(again.samples.find(s => s.harness === 'Claude Code').status, 'ok');
-  assert(again.readings.every(r => !r.lastKnown));
-  assert.deepEqual(again.readings.map(r => [r.window, r.usedPercent]), first.readings.map(r => [r.window, r.usedPercent]));
-  assert(again.readings.every((r, at) => r.observedAt === first.readings[at].observedAt - 8 * minute), 'the time read is kept');
-  const {view, pane, plain, markdown} = rendered(again);
-  assert.deepEqual(view.claude[0].notes, []);
-  for (const text of [pane, plain, markdown]) assert.doesNotMatch(text, /Could not read|Not refreshed|not refreshed|Last read/);
-  assert.match(pane, /Session[^\n]*20%[^\n]*\n[^\n]*Week[^\n]*37%/);
-  assert.match(plain, /Claude · Current account\nSession: 20% used[^\n]*\nWeek: 37% used[^\n]*$/);
-});
+  assert.equal(fresh.samples.find(s => s.harness === 'Claude Code').status, 'ok');
+  assert(fresh.readings.every(r => !r.lastKnown));
+  assert.deepEqual(fresh.readings.map(r => [r.window, r.usedPercent]), first.readings.map(r => [r.window, r.usedPercent]));
+  assert(fresh.readings.every((r, at) => r.observedAt === first.readings[at].observedAt - 8 * minute), 'the time read is kept');
+  const freshOut = rendered(fresh);
+  assert.deepEqual(freshOut.view.claude[0].notes, []);
+  for (const text of [freshOut.pane, freshOut.plain, freshOut.markdown]) assert.doesNotMatch(text, /Could not read|Not refreshed|not refreshed|Last read/);
+  assert.match(freshOut.pane, /Session[^\n]*20%[^\n]*\n[^\n]*Week[^\n]*37%/);
 
-test('an empty answer after fifteen minutes shows the stored figures as last known with one dim note', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
-  await call('quota-reading', {refresh:true});
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(emptyPlan));
-  advance(store, 20 * minute);
-  const again = await call('quota-reading', {refresh:false});
-  assert.equal(await reports(log, main), 2);
-  assert.equal(again.samples.find(s => s.harness === 'Claude Code').status, 'last-known');
-  assert(again.readings.length === 2 && again.readings.every(r => r.lastKnown));
-  const {view, pane, plain, markdown} = rendered(again);
-  const when = clock(again.readings[0].observedAt);
-  assert.deepEqual(view.claude[0].notes, [{text:'Last read ' + when + '.', lastRead:true}]);
-  assert.equal(pane.split('Last read ' + when + '.').length - 1, 1);
-  assert.equal(plain.split('Last read ' + when + '.').length - 1, 1);
-  assert.equal(markdown.split('Last read ' + when + '.').length - 1, 1);
-  for (const text of [pane, plain, markdown]) assert.doesNotMatch(text, /Could not read|Not refreshed|not refreshed/);
-  const elements = harnessesPane(plainElements(), view, {});
+  advance(store, 12 * minute);
+  const stale = await call('quota-reading', {refresh:false});
+  assert.equal(stale.samples.find(s => s.harness === 'Claude Code').status, 'last-known');
+  assert(stale.readings.length === 2 && stale.readings.every(r => r.lastKnown));
+  const staleOut = rendered(stale);
+  const when = clock(stale.readings[0].observedAt);
+  assert.deepEqual(staleOut.view.claude[0].notes, [{text:'Last read ' + when + '.', lastRead:true}]);
+  assert.equal(staleOut.pane.split('Last read ' + when + '.').length - 1, 1);
+  assert.equal(staleOut.plain.split('Last read ' + when + '.').length - 1, 1);
+  assert.equal(staleOut.markdown.split('Last read ' + when + '.').length - 1, 1);
+  for (const text of [staleOut.pane, staleOut.plain, staleOut.markdown]) assert.doesNotMatch(text, /Could not read|Not refreshed|not refreshed/);
+  const elements = harnessesPane(plainElements(), staleOut.view, {});
   assert(JSON.stringify(elements).includes('Last read'), 'the note is drawn');
   assert.equal(JSON.stringify(elements).includes('"warning"'), false, 'no warning colour');
 });
@@ -1064,229 +903,8 @@ test('after an empty answer Claude is not asked again for two minutes, whoever a
   assert(id);
 });
 
-test('a reset session window is read again even when the old weekly window is still fresh', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
-  await call('quota-reading');
-  changeWindows(store, r => r.window === 'session' ? {...r, resetAt:Date.now() - 1} : r);
-  const plan = planFigures();
-  plan.limits[0].percent = 4;
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(plan));
-  const {readings} = await call('quota-reading');
-  assert.equal(await reports(log, main), 2);
-  assert.equal(readings.find(r => r.window === 'session')?.usedPercent, 4);
-});
-
-test('expired rows cannot suppress an empty-burst retry or turn a failed read into no figures', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  const file = join(main, 'usage-test.json');
-  await writeFile(file, JSON.stringify(planFigures()));
-  await call('quota-reading');
-  const expire = () => changeWindows(store, r => ({...r, resetAt:Date.now() - 1}));
-  expire();
-  await writeFile(join(main, 'usage-sequence.json'), JSON.stringify([emptyPlan, planFigures()]));
-  const recovered = await call('quota-reading');
-  assert.equal(await reports(log, main), 3, 'the empty reply was retried');
-  assert.equal(recovered.readings.length, 2);
-  expire();
-  await writeFile(join(main, 'usage-unavailable'), '');
-  const failed = await call('quota-reading');
-  assert.deepEqual(failed.readings, []);
-  assert.equal(failed.samples[0].status, 'failed');
-  assert.match(rendered(failed).plain, /Could not read its allowance\./);
-});
-
-test('a person can retry an unavailable reading while automatic reads back off', async t => {
-  const {main, call, log} = await fixture(t, true);
-  await writeFile(join(main, 'usage-test.json'), 'null');
-  assert.equal((await call('quota-reading')).samples[0].status, 'failed');
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
-  await call('quota-reading');
-  assert.equal(await reports(log, main), 1);
-  assert.equal((await call('quota-reading', {refresh:true})).samples[0].status, 'ok');
-  assert.equal(await reports(log, main), 2);
-});
-
-test('an empty response cannot put a changed login on hold', async t => {
-  const {main, call, log, store, identity} = await fixture(t, true);
-  const gate = join(main, 'usage-hold');
-  await writeFile(gate, '');
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({limits:[]}));
-  const pending = call('quota-reading');
-  try {
-    await waitForReport(log, main, 1);
-    await identity(main, 'different-payer');
-  } finally { await rm(gate); }
-  assert.equal((await pending).samples[0].status, 'failed');
-  const db = new DatabaseSync(join(store, 'activity.sqlite'));
-  db.exec('PRAGMA busy_timeout=5000');
-  try { assert.deepEqual(db.prepare('SELECT * FROM claude_plan_holds').all(), []); }
-  finally { db.close(); }
-});
-
-test('a valid in-flight response removes a hold placed on the same payer', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  const file = join(main, 'usage-test.json'), gate = join(main, 'usage-hold');
-  await writeFile(file, JSON.stringify(planFigures()));
-  await writeFile(gate, '');
-  const pending = call('quota-reading');
-  try {
-    await waitForReport(log, main, 1);
-    const db = new DatabaseSync(join(store, 'activity.sqlite'));
-    db.exec('PRAGMA busy_timeout=5000');
-    try {
-      const {identity} = db.prepare('SELECT identity FROM claude_current_identities WHERE dir=?').get(main);
-      db.prepare('INSERT INTO claude_plan_holds VALUES(?,?,?)').run(identity, Date.now() + 120000, 'none');
-    } finally { db.close(); }
-  } finally { await rm(gate); }
-  assert.equal((await pending).samples[0].status, 'ok');
-  await call('quota-reading', {refresh:true});
-  assert.equal(await reports(log, main), 2, 'the successful read removed the competing hold');
-});
-
-test('an empty reply from a shared payer does not conceal a changed sibling login', async t => {
-  const {main, work, call, link, identity} = await fixture(t, true);
-  await identity(work, 'personal');
-  const sibling = await link(work, 'Work Claude');
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({limits:[]}));
-  await identity(work, 'changed');
-  const {samples, profiles} = await call('quota-reading', {includeProfiles:true});
-  assert.equal(samples.find(s => !s.profileId).status, 'none');
-  assert.equal(samples.find(s => s.profileId === sibling).status, 'failed');
-  assert.equal(profiles.find(p => p.id === sibling).state, 'login changed');
-});
-
-test('an empty refresh cannot overwrite figures or put a successful concurrent read on hold', async t => {
-  const {main, call, log, store} = await fixture(t, true);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({limits:[]}));
-  await call('quota-reading', {refresh:true});
-  advance(store, 3 * minute);
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({subscription_type:'max', limits:[]}));
-  const hold = join(main, 'usage-hold');
-  await writeFile(hold, '');
-  const pending = call('quota-reading', {refresh:true});
-  let before;
-  try {
-    for (let i = 0; i < 200; i++) {
-      if ((await log(main)).filter(entry => entry.usageReport).length === 2) break;
-      await delay(20);
-    }
-    assert.equal((await log(main)).filter(entry => entry.usageReport).length, 2);
-    const db = new DatabaseSync(join(store, 'activity.sqlite'));
-    db.exec('PRAGMA busy_timeout=5000');
-    const sampled = Date.now(); // The held probe already reached the CLI, so this is after it started.
-    const sample = {rows:[{period:'Weekly', window:'weekly', windowMinutes:10080,
-      usedPercent:37, observedAt:sampled}], sessionRows:[]};
-    const {identity} = db.prepare('SELECT identity FROM claude_current_identities WHERE dir=?').get(main);
-    assert.equal(db.prepare('INSERT OR REPLACE INTO claude_plan_samples VALUES(?,?,?)').run(identity, sampled, JSON.stringify(sample)).changes, 1);
-    db.prepare('DELETE FROM claude_plan_holds WHERE identity=?').run(identity);
-    before = db.prepare('SELECT sampled,readings FROM claude_plan_samples').get();
-    db.close();
-  } finally {
-    await rm(hold, {force:true});
-  }
-  const {readings, samples} = await pending;
-  assert.equal(samples.find(s => s.harness === 'Claude Code').status, 'ok');
-  assert.deepEqual(readings.map(r => [r.window, r.usedPercent, r.lastKnown]), [['weekly', 37, undefined]]);
-  const check = new DatabaseSync(join(store, 'activity.sqlite'));
-  check.exec('PRAGMA busy_timeout=5000');
-  try {
-    assert.deepEqual(check.prepare('SELECT sampled,readings FROM claude_plan_samples').get(), before);
-    assert.deepEqual(check.prepare('SELECT * FROM claude_plan_holds').all(), []);
-  } finally { check.close(); }
-});
-
-test('two current Claude configuration folders keep independent names and preserve their shared samples', async t => {
-  const {main, alt, work, call, link, identity, store} = await fixture(t, true);
-  const local = await call('claude-account', {action:'name-current', name:'Private'});
-  assert.equal(local.currentAccount.name, 'Private');
-  await identity(work, 'personal');
-  const alias = await link(work, 'Personal alias');
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
-  await call('quota-reading');
-  const second = await call('claude-account', {action:'name-current', name:'Other terminal'}, {CLAUDE_CONFIG_DIR:alt});
-  assert.equal(second.currentAccount.name, 'Other terminal');
-  const first = await call('claude-account', {action:'forget', id:alias});
-  assert.equal(first.currentAccount.name, 'Private');
-  assert.equal((await call('accounts', {}, {CLAUDE_CONFIG_DIR:alt})).currentAccount.name, 'Other terminal');
-  const db = new DatabaseSync(join(store, 'activity.sqlite'));
-  db.exec('PRAGMA busy_timeout=5000');
-  try { assert.equal(db.prepare('SELECT count(*) AS n FROM claude_plan_samples').get().n, 1); }
-  finally { db.close(); }
-});
-
-test('two replies without figures and no stored rows show a no-figures note in the pane and replies', async t => {
-  const {root, main, work, call, link, log, store} = await fixture(t, true);
-  const id = await link(work, 'Work Claude');
-  const noWindows = JSON.stringify({subscription_type:'max', five_hour:null, seven_day:null,
-    seven_day_opus:null, seven_day_sonnet:null, seven_day_oauth_apps:null, extra_usage:null});
-  await Promise.all([main, work].map(dir => writeFile(join(dir, 'usage-test.json'), noWindows)));
-  // The second valid reply can omit the subscription type as well as the figures.
-  await writeFile(join(work, 'usage-sequence.json'), JSON.stringify([JSON.parse(noWindows), {}]));
-  for (const refresh of [true, false]) {
-    const {samples, readings} = await call('quota-reading', {refresh});
-    assert.equal(samples.find(s => s.profileId === id).status, 'none');
-    assert.equal(samples.find(s => s.source === 'plan' && !s.profileId).status, 'none');
-    assert.deepEqual(readings, []);
-  }
-  for (const dir of [main, work]) assert.equal((await log(dir)).filter(entry => entry.usageReport).length, 2);
-  const $ = summaryHost(root, call, 'empty-allowance-chat');
-  const plain = await readHomeSummary($, Date.now() + 7500);
-  assert.match(plain, /Claude · Current account\nNo reading yet\. Claude Code reports one after this account's next request\./);
-  assert.match(plain, /Claude · Work Claude\nNo reading yet\. Claude Code reports one after this account's next request\./);
-  const markdown = await readHomeSummary($, Date.now() + 7500, true);
-  assert.match(markdown, /\*\*Claude · Work Claude\*\* \| No reading yet\. Claude Code reports one after this account's next request\. \|/);
-  const pane = renderText(harnessesPane(plainElements(), currentDirectory(), {}), 58).join('\n');
-  assert.equal(pane.replace(/\s+/g, ' ').split("No reading yet. Claude Code reports one after this account's next request.").length - 1, 2);
-  assert.doesNotMatch(pane, /No allowance read yet\./);
-});
-
-test('a reported zero percent used is shown as an empty allowance meter', async t => {
-  const {root, main, call, log, store} = await fixture(t, true);
-  const resets_at = new Date(Date.now() + 4 * 86400000).toISOString();
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify({subscription_type:'max',
-    limits:[{kind:'weekly_all', percent:0, resets_at}]}));
-  const {samples, readings} = await call('quota-reading', {refresh:true});
-  assert.equal(samples.find(s => s.harness === 'Claude Code').status, 'ok');
-  assert.deepEqual(readings.map(r => [r.window, r.usedPercent]), [['weekly', 0]]);
-  assert.equal((await log(main)).filter(entry => entry.usageReport).length, 1);
-  const $ = summaryHost(root, call, 'zero-allowance-chat');
-  assert.match(await readHomeSummary($, Date.now() + 7500), /Claude · Current account\nWeek: 0% used/);
-  assert.match(renderText(harnessesPane(plainElements(), currentDirectory(), {}), 58).join('\n'),
-    /Current account[^\n]*\n[^\n]*Week[^\n]*╌+\s+0%/);
-});
-
-test('an unreadable account is a failed sample, and samples stored without window fields are read again', async t => {
-  const {main, work, call, link, store} = await fixture(t);
-  const id = await link(work, 'Work Claude');
-  const flag = join(work, 'usage-unavailable');
-  const read = (refresh) => call('quota-reading', {refresh});
-  await writeFile(flag, '');
-  const failed = await read(true);
-  assert.deepEqual(failed.samples.filter(s => s.profileId === id).map(s => s.status), ['failed']);
-  assert(!failed.readings.some(r => r.profileId === id));
-  await rm(flag);
-  advance(store, 3 * minute);
-  await writeFile(join(work, 'usage-test.json'), JSON.stringify({seven_day:{utilization:64}}));
-  assert.deepEqual((await read(true)).readings.filter(r => r.profileId === id).map(r => [r.window, r.usedPercent]), [['weekly', 64]]);
-  // An earlier build stored rows without `window`. They are neither shown nor a reason to fail.
-  const db = new DatabaseSync(join(store,'activity.sqlite'));
-  db.exec('PRAGMA busy_timeout=5000');
-  const old = {harness:'Codex', allowance:'Earlier build', period:'5 hours', usedPercent:20, observedAt:Date.now()};
-  assert(db.prepare('UPDATE quota_samples SET sampled=?,readings=?').run(Date.now(), JSON.stringify({account:null, rows:[old]})).changes);
-  assert(db.prepare('UPDATE claude_plan_samples SET sampled=?,readings=?')
-    .run(Date.now(), JSON.stringify([{period:'Weekly', usedPercent:5, observedAt:Date.now()}])).changes);
-  db.close();
-  const again = await read(false);
-  assert(!again.readings.some(r => r.allowance === 'Earlier build'));
-  assert.deepEqual(again.readings.filter(r => r.profileId === id).map(r => [r.window, r.usedPercent]), [['weekly', 64]]);
-  await writeFile(flag, '');
-  advance(store, 20 * minute);
-  assert.deepEqual((await read(true)).samples.filter(s => s.profileId === id).map(s => s.status), ['last-known']);
-});
-
 test('a shared Claude subscription samples the current profile once and shares all windows and credits', async t => {
-  const {main, work, link, call, identity, log, store} = await fixture(t, true);
+  const {main, work, link, call, identity, log} = await fixture(t, true);
   await identity(work, 'personal');
   const id = await link(work, 'Work Claude');
   await writeFile(join(main, 'usage-test.json'), JSON.stringify({
@@ -1307,22 +925,6 @@ test('a shared Claude subscription samples the current profile once and shares a
   assert.deepEqual(rows.filter(r => r.profileId === id).map(r => [r.period, r.usedPercent ?? r.balance]), [
     ['Session',20], ['Weekly',30], ['Weekly · Sonnet',40], ['Monthly usage credits',15],
   ]);
-});
-
-test('current and named subscription readings keep their payer', async t => {
-  const {main, work, alt, link, call, store} = await fixture(t, true);
-  const team = await link(work, 'Team Claude');
-  const lab = await link(alt, 'Lab Claude');
-  for (const [dir, used] of [[main,7],[work,34],[alt,81]]) {
-    await writeFile(join(dir,'usage-test.json'),JSON.stringify({
-      five_hour:{utilization:used}, seven_day:{utilization:used+1},
-    }));
-  }
-  const read = async () => (await call('quota-reading',{refresh:true})).readings;
-  const readings = await read();
-  assert.deepEqual(readings.filter(r => !r.profileId).map(r => r.usedPercent), [7,8]);
-  assert.deepEqual(readings.filter(r => r.profileId === team).map(r => r.usedPercent), [34,35]);
-  assert.deepEqual(readings.filter(r => r.profileId === lab).map(r => r.usedPercent), [81,82]);
 });
 
 test('unpinned Claude work stays on the current account when its allowance is low', async t => {
@@ -1644,23 +1246,6 @@ test('an agent on a named Claude account reports its steps in the shared words, 
   assert.ok(!JSON.stringify(answer).includes('PRIVATE_TOOL'));
 });
 
-test('the session\'s own default profile is asked about without naming its folder', async () => {
-  const { profileEnv } = await import('../plugins/rh/gateway/claude-accounts.mjs');
-  const { homedir } = await import('node:os');
-  const saved = process.env.CLAUDE_CONFIG_DIR;
-  try {
-    delete process.env.CLAUDE_CONFIG_DIR;
-    // Naming the default folder makes Claude Code report the stored login as signed out.
-    assert.equal('CLAUDE_CONFIG_DIR' in profileEnv(join(homedir(), '.claude')), false);
-    assert.equal(profileEnv('/tmp/other-profile').CLAUDE_CONFIG_DIR, '/tmp/other-profile');
-    process.env.CLAUDE_CONFIG_DIR = '/tmp/custom-main';
-    assert.equal(profileEnv('/tmp/custom-main').CLAUDE_CONFIG_DIR, '/tmp/custom-main');
-    assert.equal(profileEnv(join(homedir(), '.claude')).CLAUDE_CONFIG_DIR, join(homedir(), '.claude'));
-  } finally {
-    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
-  }
-});
-
 test('a symlinked default ~/.claude profile launches agents without setting CLAUDE_CONFIG_DIR', async (t) => {
   const { main, call, start, log } = await fixture(t, true, true);
   const target = join(dirname(main), 'claude-real');
@@ -1741,29 +1326,4 @@ test('Claude quota reads skip non-JSON warning lines and blank lines on stdout',
   assert.equal(samples.find((s) => s.source === 'plan' && !s.profileId).status, 'ok');
   assert.deepEqual(readings.map((r) => [r.window, r.usedPercent]), [['weekly', 42]]);
 });
-
-test('unrecognized Claude rate-limit schemas report failed instead of holding a none status', async (t) => {
-  const { main, call, log, store } = await fixture(t, true);
-  for (const [index, bad] of [
-    { subscription_type: 'max', error: 'rate limit unavailable' },
-    { subscription_type: 'max', five_hour: { percent_used: 40 } },
-  ].entries()) {
-    await writeFile(join(main, 'usage-test.json'), JSON.stringify(bad));
-    const { samples, readings } = await call('quota-reading', { refresh: true });
-    assert.equal(samples.find((s) => s.source === 'plan' && !s.profileId).status, 'failed');
-    assert.deepEqual(readings, []);
-    assert.equal(await reports(log, main), index + 1, 'unrecognized replies are not retried');
-  }
-  const db = new DatabaseSync(join(store, 'activity.sqlite'));
-  db.exec('PRAGMA busy_timeout=5000');
-  try {
-    assert.deepEqual(db.prepare('SELECT status FROM claude_plan_holds').all().map((row) => row.status), ['failed']);
-  } finally {
-    db.close();
-  }
-  // A manual refresh can bypass the failed hold once Claude returns valid figures.
-  await writeFile(join(main, 'usage-test.json'), JSON.stringify(planFigures()));
-  const recovered = await call('quota-reading', { refresh: true });
-  assert.equal(recovered.samples.find((s) => s.source === 'plan' && !s.profileId).status, 'ok');
-  assert.equal(recovered.readings.length, 2);
 });

@@ -39,11 +39,10 @@ async function run(base, repo, env) {
     { model: 'glm53', effort: 'high', workspace: 'project' },
     { model: 'Sol', effort: 'low', workspace: 'project' },
   ];
-  const finished = [];
-  for (const step of steps) {
+  const finished = await Promise.all(steps.map(async (step) => {
     const [agent] = await call('start', { route:step, message:'Review export permissions.', waitMs:40000 });
-    finished.push(await complete(agent));
-  }
+    return complete(agent);
+  }));
   assert.equal(finished.length, 3);
   const [a, b, c] = finished;
   assert.ok(a.adapter === 'Codex' && a.model === 'gpt-6.2-astra' && a.effort === 'high', inspect(a));

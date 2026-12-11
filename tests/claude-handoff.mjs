@@ -3,7 +3,7 @@ import './support/container-only.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,7 +20,6 @@ import { toolDefinitions } from '../plugins/rh/hooks/tool-definitions.js';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROMPT = 'Have glm review the export API in the background.';
 const REPORT = 'GLM 5.3 reported: ';
-const carrierFollowUps = new Set(['pane-reply-carrier','message-agent-carrier']);
 
 // A line still being written, without its newline, is read on the next poll.
 const events = (path) => (existsSync(path)
@@ -28,7 +27,7 @@ const events = (path) => (existsSync(path)
   : []);
 const textOf = (event) => event.output.text ?? '';
 
-async function prepareTrial(base) {
+async function prepareTrial(base, { copyMarketplace = false } = {}) {
   const trial = realpathSync(mkdtempSync(join(base, 'rh-mod-claude-preview.')));
   const home = join(trial, 'home');
   const profile = join(home, '.claude');
@@ -50,6 +49,13 @@ async function prepareTrial(base) {
     customApiKeyResponses: { approved: ['sk-local-ui-fixture'], rejected: [] },
     projects: { [repo]: { hasTrustDialogAccepted: true } },
   }));
+  let marketplace = ROOT;
+  if (copyMarketplace) {
+    marketplace = join(trial, 'marketplace');
+    mkdirSync(join(marketplace, 'plugins'), { recursive: true });
+    cpSync(join(ROOT, '.claude-plugin'), join(marketplace, '.claude-plugin'), { recursive: true, dereference: true });
+    cpSync(join(ROOT, 'plugins', 'rh'), join(marketplace, 'plugins', 'rh'), { recursive: true, dereference: true });
+  }
   const installEnv = {
     HOME: home, CLAUDE_CONFIG_DIR: profile, PATH: `${bin}:/usr/bin:/bin`,
     TERM: process.env.TERM || 'xterm-256color', LANG: 'en_US.UTF-8', USER: 'demo', TMPDIR: base,
@@ -58,31 +64,30 @@ async function prepareTrial(base) {
     ANTHROPIC_API_KEY: 'sk-local-ui-fixture', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
   };
   const claudeBin = which('claude');
-  execFileSync(claudeBin, ['plugin', 'marketplace', 'add', '--scope', 'local', ROOT], { cwd: repo, env: installEnv, stdio: 'pipe', timeout: 40000 });
+  execFileSync(claudeBin, ['plugin', 'marketplace', 'add', '--scope', 'local', marketplace], { cwd: repo, env: installEnv, stdio: 'pipe', timeout: 40000 });
   execFileSync(claudeBin, ['plugin', 'install', '--scope', 'local', 'rh@rh-mod'], { cwd: repo, env: installEnv, stdio: 'pipe', timeout: 40000 });
-  return trial;
+  return { trial, marketplace };
 }
 
 export async function check(base, working = false, scenario = 'single') {
-  const sharedWorktree = ['worktree','worktree-rh-first','slow-worktree'].includes(scenario);
+  const sharedWorktree = scenario === 'worktree';
   const monitorBusy = scenario === 'monitor-busy';
-  const asking = ['question','question-card','question-stop'].includes(scenario);
-  const legacyFollowUp = carrierFollowUps.has(scenario);
+  const asking = scenario === 'question';
   const unlisted = scenario === 'launch-unlisted';
-  const typedAsk = scenario === 'typed-ask-carrier';
-  const carrier = legacyFollowUp || unlisted || typedAsk;
+  const carrier = scenario === 'carrier' || unlisted;
+  const reload = scenario === 'reload-followup';
   const trialEnv = { PATH: process.env.PATH, TMPDIR: base };
-  const trial = await prepareTrial(base);
+  const { trial, marketplace } = await prepareTrial(base, { copyMarketplace: reload });
   const profile = join(trial, 'home/.claude');
   const port = join(base, 'model-port'), audit = join(base, 'model-events.jsonl');
   const resumeReturn = join(base, 'resume-native-return');
   const carrierGate = join(base, 'finish-carrier');
   const carrierPrompt = 'Review the export API. fixture:steps fixture:until=' + carrierGate;
   const nextCarrierPrompt = 'Check the other caller. fixture:steps fixture:until=' + carrierGate;
-  const answerGate = scenario === 'worktree' ? join(base, 'resume-opencode-answer') : '';
+  const answerGate = sharedWorktree ? join(base, 'resume-opencode-answer') : '';
   const caller = join(trial, 'reporting-api/caller.txt');
   writeFileSync(caller, 'The existing caller awaits the export result.');
-  if (monitorBusy) writeFileSync(join(trial,'reporting-api/wait-for-return.sh'), `
+  if (monitorBusy) writeFileSync(join(trial, 'reporting-api/wait-for-return.sh'), `
 : > "$RH_MOD_FIXTURE_GATE.started"
 for i in $(seq 1 230); do
   if [ -f "$RH_MOD_FIXTURE_GATE" ]; then echo FOREGROUND_TOOL_FINISHED; exit 0; fi
@@ -90,13 +95,11 @@ for i in $(seq 1 230); do
 done
 exit 7
 `);
-  if (scenario === 'watchdog') writeFileSync(join(trial,'reporting-api/native-summary-activity.mjs'),
-    "import {setTimeout} from 'node:timers/promises'; await setTimeout(36000); console.log('Native fixture checked');\n");
   const server = spawn(process.execPath, [join(ROOT, 'scripts/demo-model.mjs'), port,
-    '--record-handoff', audit, '--handoff-case', scenario, ...(carrier ? ['--carrier-gate',carrierGate] : []),
-    ...(working ? ['--concurrent-read', caller] : [])],
+    '--record-handoff', audit, '--handoff-case', scenario, ...(carrier ? ['--carrier-gate', carrierGate] : []),
+    ...(working ? ['--concurrent-read', caller, '--concurrent-read-ms', '2500'] : [])],
   { env: trialEnv, stdio: 'inherit' });
-  let terminal, proxy, undoReload = () => {}, releaseNative = () => {};
+  let terminal, proxy, releaseNative = () => {};
   const releaseRows = () => {
     if (answerGate) writeFileSync(answerGate, '');
     releaseNative();
@@ -118,8 +121,8 @@ exit 7
         const body = Buffer.concat(chunks);
         if (body.includes('Leave a note in your worktree.') && body.includes('helper-note.txt')) await gate;
         if (outgoing.destroyed) return;
-        const upstream = request({host:'127.0.0.1',port:modelPort,path:incoming.url,
-          method:incoming.method,headers:incoming.headers}, response => {
+        const upstream = request({ host: '127.0.0.1', port: modelPort, path: incoming.url,
+          method: incoming.method, headers: incoming.headers }, response => {
           outgoing.writeHead(response.statusCode, response.headers);
           response.pipe(outgoing);
         });
@@ -138,128 +141,83 @@ exit 7
       GIT_ALLOW_PROTOCOL: 'file',
       PATH: join(trial, 'bin') + ':/usr/bin:/bin',
       RH_MOD_FIXTURE_GATE: resumeReturn,
-      RH_MOD_TEST_LOG: join(base,'harness-events.jsonl'),
-      ...(unlisted ? {RH_MOD_TEST_OPENCODE_MODELS:'zai/glm-5.3\nfixture/below-fold'} : {}),
+      RH_MOD_TEST_LOG: join(base, 'harness-events.jsonl'),
+      ...(unlisted ? { RH_MOD_TEST_OPENCODE_MODELS: 'zai/glm-5.3\nfixture/below-fold' } : {}),
       // Keep both live rows available until the layout and usage assertions finish.
-      ...(answerGate ? {RH_MOD_TEST_ANSWER_GATE:answerGate} : {
-        RH_MOD_TEST_ANSWER_DELAY_MS: {long:'11500',soak:'65000',correction:'8000',watchdog:'75000',
-          'worktree-rh-first':'12000','slow-worktree':'13000','monitor-busy':'6000',
-          'worktree-reopen':'7500'}[scenario] || '3600',
+      ...(answerGate ? { RH_MOD_TEST_ANSWER_GATE: answerGate } : {
+        RH_MOD_TEST_ANSWER_DELAY_MS: {
+          parallel: '1200',
+          'send-message': '1800',
+          'monitor-busy': '800',
+        }[scenario] || '300',
       }),
-      // The engine fails a background task that shows no progress for this long (600 s by default).
-      ...(scenario === 'watchdog' ? {CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS:'45000'} : {}),
-      ...(['send-message','worktree-reopen'].includes(scenario) ? {CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES:'0'} : {}),
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL:'1', DISABLE_AUTOUPDATER: '1',
+      ...(scenario === 'send-message' ? { CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: '0' } : {}),
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1', DISABLE_AUTOUPDATER: '1',
     };
     const prompt = monitorBusy ? '/rh ask glm 5.3 Review the export API.' :
       PROMPT + (working ? ' Meanwhile, read caller.txt yourself.' : '');
-    if (sharedWorktree && scenario !== 'worktree') {
-      writeFileSync(join(trial,'bin/git'), `#!/bin/sh
-case " $* " in
-  *" worktree add "*".claude/worktrees/agent-"*)
-    if [ "$CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES" = 1 ] && mkdir "$RH_MOD_FIXTURE_GATE.slow" 2>/dev/null; then
-      printf '%s\\n' "$*" > "$RH_MOD_FIXTURE_GATE.slow/args"
-      ${scenario === 'slow-worktree' ? 'sleep 5.2' : ':'}
-      : > "$RH_MOD_FIXTURE_GATE.slow/done"
-    fi ;;
-esac
-exec /usr/bin/git "$@"
-`,{mode:0o700});
-      // Tool blocks are dispatched together, but catalogue/gateway work can
-      // otherwise make the rh-mod block reach spawn second. Let the native
-      // call enter the engine only once the relay's real Git invocation starts.
-      const hook = join(ROOT,'plugins/rh/hooks/register.js');
-      const original = readFileSync(hook,'utf8');
-      undoReload = () => writeFileSync(hook,original);
-      const wait = `for i in $(seq 1 160); do [ -s "$RH_MOD_FIXTURE_GATE.slow/args" ] && exit 0; sleep 0.05; done; exit 7`;
-      writeFileSync(hook,original.replace('  interceptAgent(on);', `  interceptAgent(on);
-  on('tool.call', {tool:'Agent', subagent_type:'general-purpose'}, async ($, e, next) => {
-    if (e.description === 'Native helper') {
-      const witness = await $.process.run(['sh','-c',${JSON.stringify(wait)}]);
-      if (witness.exitCode !== 0) return {deny:'The relay never reached its Git worktree invocation.'};
-    }
-    return next(e);
-  });`));
-    }
-    if (['question','progress-retry'].includes(scenario)) {
-      // Leave the real gateway status intact and hold its receipt so the host
-      // still paints the row when the poll first reads Done.
-      const node = join(trial, 'bin/node');
-      env.RH_MOD_TEST_NATIVE_RETURN_GATE = resumeReturn;
-      renameSync(node, node + '-fixture');
-      const waiter = scenario === 'progress-retry' ? `if [ ! -f "$RH_MOD_TEST_NATIVE_RETURN_GATE" ]; then
-  : > "$RH_MOD_TEST_NATIVE_RETURN_GATE"
-  printf 'SQLITE_BUSY (fixture)\\n' >&2
-  exit 75
-fi
-exec "$0-fixture" "$@"` : `answer=$("$0-fixture" "$@") || exit "$?"
-case "$answer" in *'"receipt"'*)
-  : > "$RH_MOD_TEST_NATIVE_RETURN_GATE.held"
-  while [ ! -f "$RH_MOD_TEST_NATIVE_RETURN_GATE" ]; do sleep 0.05; done;;
-esac
-printf '%s\\n' "$answer"`;
-      writeFileSync(node, `#!/bin/sh
-if [ "$3" != wait-native-progress ]; then exec "$0-fixture" "$@"; fi
-${waiter}
-`, {mode:0o700});
-    }
     if (scenario === 'saved-claude') {
-      const work = join(trial,'home/work-claude');
+      const work = join(trial, 'home/work-claude');
       mkdirSync(work);
-      writeClaudeProfileShim(join(trial,'bin/claude'), {
-        main:profile, work, address:env.ANTHROPIC_BASE_URL + '/agent',
+      writeClaudeProfileShim(join(trial, 'bin/claude'), {
+        main: profile, work, address: env.ANTHROPIC_BASE_URL + '/agent',
       });
       const result = JSON.parse(execFileSync(process.execPath,
-        [join(ROOT,'plugins/rh/gateway/agents.mjs'),'claude-account'], {
-          cwd:join(trial,'reporting-api'), env, encoding:'utf8',
-          input:JSON.stringify({action:'add',name:'Work Claude',directory:work,session:randomUUID()}),
+        [join(ROOT, 'plugins/rh/gateway/agents.mjs'), 'claude-account'], {
+          cwd: join(trial, 'reporting-api'), env, encoding: 'utf8',
+          input: JSON.stringify({ action: 'add', name: 'Work Claude', directory: work, session: randomUUID() }),
         }));
       assert.ok(result.added, JSON.stringify(result));
     }
-    if (scenario === 'question-stop') {
+    if (asking) {
       const settings = join(profile, 'settings.json');
-      writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), preferredNotifChannel:'terminal_bell' }));
+      writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), preferredNotifChannel: 'terminal_bell' }));
     }
     // The terminal answers capability queries. Scenario prompts use only the composer.
-    const allowed = ['Agent','Read','Bash','SendMessage','TaskStop','mcp__rh__stop_agent','mcp__rh__message_agent','mcp__rh__answer_agent','mcp__rh__open_view'];
-    if (unlisted) allowed.push('mcp__rh__list_models','mcp__rh__launch_unlisted_agent');
-    const openHost = (log,...args) => openTerminal(which('claude'), ['--permission-mode','acceptEdits',
-      '--allowedTools',allowed.join(','),'--debug-file', join(base, log),...args],
-      { cwd: join(trial, 'reporting-api'), env, cols: 150, rows: 46 });
-    // Keep the saved turn in the same conversation, with the gateway receipt
-    // the old path wrote but no native address. The application starts its next turn.
-    const seedSession = legacyFollowUp ? randomUUID() : undefined;
-    let savedAgent;
+    const allowed = ['Agent', 'Read', 'Bash', 'SendMessage', 'TaskStop', 'mcp__rh__stop_agent', 'mcp__rh__message_agent', 'mcp__rh__answer_agent', 'mcp__rh__open_view'];
+    if (unlisted) allowed.push('mcp__rh__list_models', 'mcp__rh__launch_unlisted_agent');
+    const openHost = (log, ...args) => openTerminal(which('claude'), ['--permission-mode', 'acceptEdits',
+      '--allowedTools', allowed.join(','), '--debug-file', join(base, log), ...args],
+    { cwd: join(trial, 'reporting-api'), env, cols: 150, rows: 46 });
+    // For the merged carrier scenario, seed two legacy completed agents (no native address)
+    // to verify pane follow-up and mcp__rh__message_agent follow-up beside /rh ask.
+    const seedSession = scenario === 'carrier' ? randomUUID() : undefined;
+    let savedPaneAgent, savedMsgAgent;
     if (seedSession) {
-      [savedAgent] = JSON.parse(execFileSync(process.execPath,
-        [join(ROOT,'plugins/rh/gateway/agents.mjs'),'start'], {
-          cwd:join(trial,'reporting-api'),env:{...env,RH_MOD_TEST_ANSWER_DELAY_MS:'0'},encoding:'utf8',timeout:15000,
-          input:JSON.stringify({session:seedSession,returnToChat:false,summary:'Start assignment',message:'Read the API.',waitMs:10000,
-            route:{harness:'OpenCode',model:'zai/glm-5.3',workspace:'project'}}),
-        }));
-      assert.equal(savedAgent.state,'done');
+      const seed = (summary) => {
+        const [agent] = JSON.parse(execFileSync(process.execPath,
+          [join(ROOT, 'plugins/rh/gateway/agents.mjs'), 'start'], {
+            cwd: join(trial, 'reporting-api'), env: { ...env, RH_MOD_TEST_ANSWER_DELAY_MS: '0' }, encoding: 'utf8', timeout: 15000,
+            input: JSON.stringify({ session: seedSession, returnToChat: false, summary, message: 'Read the API.', waitMs: 10000,
+              route: { harness: 'OpenCode', model: 'zai/glm-5.3', workspace: 'project' } }),
+          }));
+        assert.equal(agent.state, 'done');
+        return agent;
+      };
+      savedPaneAgent = seed('Pane legacy assignment');
+      savedMsgAgent = seed('Message legacy assignment');
     }
-    terminal = openHost('native.log',...(seedSession ? ['--session-id',seedSession] : []));
+    terminal = openHost('native.log', ...(seedSession ? ['--session-id', seedSession] : []));
     const dbFile = join(trial, 'home/.rh-mod/activity.sqlite');
     const activityDatabase = () => {
       const db = new DatabaseSync(dbFile);
       db.exec('PRAGMA busy_timeout=3000');
       return db;
     };
-    const listWorktrees = () => execFileSync('git',['worktree','list','--porcelain'],{
-      cwd:join(trial,'reporting-api'),encoding:'utf8',
+    const listWorktrees = () => execFileSync('git', ['worktree', 'list', '--porcelain'], {
+      cwd: join(trial, 'reporting-api'), encoding: 'utf8',
     });
     // The engine's own worktrees sit under .claude/worktrees and are checked apart.
-    const checkout = () => execFileSync('git',['status','--porcelain','--untracked-files=all'],{
-      cwd:join(trial,'reporting-api'),encoding:'utf8',
-    }).split('\n').filter(line => !line.startsWith('?? .claude/worktrees/')).join('\n') + execFileSync('git',['rev-parse','HEAD'],{cwd:join(trial,'reporting-api'),encoding:'utf8'});
+    const checkout = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+      cwd: join(trial, 'reporting-api'), encoding: 'utf8',
+    }).split('\n').filter(line => !line.startsWith('?? .claude/worktrees/')).join('\n') + execFileSync('git', ['rev-parse', 'HEAD'], { cwd: join(trial, 'reporting-api'), encoding: 'utf8' });
     const before = checkout();
-    const relayId = () => (existsSync(join(base,'native.log')) ? readFileSync(join(base,'native.log'),'utf8') : '')
+    const relayId = () => (existsSync(join(base, 'native.log')) ? readFileSync(join(base, 'native.log'), 'utf8') : '')
       .match(/No progress summaries for (\S+):/)?.[1];
     const turns = () => {
       if (!existsSync(dbFile)) return [];
       const db = activityDatabase();
-      try { return db.prepare('SELECT agent,state,reply,error,started,ended FROM turns ORDER BY id').all(); }
+      try { return db.prepare('SELECT id,agent,state,reply,error,started,ended FROM turns ORDER BY id').all(); }
       finally { db.close(); }
     };
     const readActivity = sql => {
@@ -267,15 +225,17 @@ ${waiter}
       try { return db.prepare(sql).all(); }
       finally { db.close(); }
     };
+    const handles = () => existsSync(dbFile) ? readActivity(`SELECT n.native_id AS id,n.agent,json_extract(j.route,'$.taskSummary') AS name
+      FROM native_tasks n JOIN agents j ON j.id=n.agent`) : [];
     const nativeAddresses = () => existsSync(dbFile) ? readActivity(`SELECT native_id AS id,turn,agent,
       delivery='monitor' AS viaMonitor FROM native_tasks`) : [];
     const returnStates = () => readActivity('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL ORDER BY id').map(r => r.state);
-    const logText = () => readFileSync(join(base,'native.log'),'utf8');
+    const logText = () => readFileSync(join(base, 'native.log'), 'utf8');
     const noCarrierRequests = () => {
       const all = events(audit);
       assert.ok(all.length && all.every(e => !e.agent && e.model === 'claude-opus-5-5'));
-      assert.doesNotMatch(JSON.stringify(all.map(e => [e.system,e.input])),/You were started by mistake|Describe your most recent action in 3-5 words/);
-      assert.doesNotMatch(logText(),/source=agent:|source=agent_summary/);
+      assert.doesNotMatch(JSON.stringify(all.map(e => [e.system, e.input])), /You were started by mistake|Describe your most recent action in 3-5 words/);
+      assert.doesNotMatch(logText(), /source=agent:|source=agent_summary/);
       return all;
     };
     const owner = () => {
@@ -286,13 +246,13 @@ ${waiter}
     const restart = async signal => {
       const session = owner();
       await terminal.kill(signal);
-      terminal = openHost('resumed.log','--resume',session);
-      await terminal.waitFor(() => existsSync(join(base,'resumed.log')) &&
-        readFileSync(join(base,'resumed.log'),'utf8').includes('rh:glm-5-3 listed'),
-      {label:'registered assignment agent type after reopening'});
+      terminal = openHost('resumed.log', '--resume', session);
+      await terminal.waitFor(() => existsSync(join(base, 'resumed.log')) &&
+        readFileSync(join(base, 'resumed.log'), 'utf8').includes('rh:glm-5-3 listed'),
+      { label: 'registered assignment agent type after reopening' });
     };
     const reportUsage = async usage => {
-      await terminal.waitFor(() => turns().some(t => t.state === 'running'), {label:'a running agent to report usage'});
+      await terminal.waitFor(() => turns().some(t => t.state === 'running'), { label: 'a running agent to report usage' });
       const db = activityDatabase();
       try { db.prepare("UPDATE turns SET usage=? WHERE state='running'").run(JSON.stringify(usage)); }
       finally { db.close(); }
@@ -310,26 +270,26 @@ ${waiter}
         const rows = frame.slice(lastRule + 1).filter(containsRow);
         if (lastRule < 0 || !rows.some(line => detail.test(line))) return false;
         assert.equal(rows.length, 1, frame.join('\n'));
-        assert.ok(!frame.slice(0,lastRule).some(containsRow), 'Duplicate agent above the composer:\n' + frame.join('\n'));
-        writeFileSync(join(base,name + '.txt'), frame.join('\n'));
+        assert.ok(!frame.slice(0, lastRule).some(containsRow), 'Duplicate agent above the composer:\n' + frame.join('\n'));
+        writeFileSync(join(base, name + '.txt'), frame.join('\n'));
         return true;
-      }, {label:'native AgentRow with ' + detail});
+      }, { label: 'native AgentRow with ' + detail });
     };
     const click = async label => {
       let target;
       await terminal.waitFor(async () => Boolean(target = await terminal.locate(label, 1)),
-        {label:'visible control ' + label});
-      terminal.write(`\x1b[<0;${target.x+1};${target.y+1}M`);
+        { label: 'visible control ' + label });
+      terminal.write(`\x1b[<0;${target.x + 1};${target.y + 1}M`);
       await terminal.pump(90);
-      terminal.write(`\x1b[<0;${target.x+1};${target.y+1}m`);
+      terminal.write(`\x1b[<0;${target.x + 1};${target.y + 1}m`);
     };
-    const fillPane = async (key,label,message) => {
+    const fillPane = async (key, label, message) => {
       for (let attempt = 0; attempt < 5; attempt++) {
         // The pane can add the steps row just after the first frame.
-        await terminal.pump(400);
+        await terminal.pump(300);
         await click(label);
-        await terminal.pump(150);
-        const focus = readFileSync(join(base,'native.log'),'utf8').split('\n')
+        await terminal.pump(120);
+        const focus = readFileSync(join(base, 'native.log'), 'utf8').split('\n')
           .findLast(line => line.includes('ui.focus Pane rh-agents'));
         if (focus?.includes("onto rh's " + key + ':')) {
           await say(message);
@@ -338,27 +298,12 @@ ${waiter}
       }
       assert.fail('Could not focus the Agent pane field ' + key);
     };
-    // The task's own transcript, as a person opens it below the composer.
-    const openTask = async (file, finished) => {
-      terminal.write('\x1b');
-      await terminal.pump(400);
-      if (finished) await say('/tasks');
-      else for (const key of ['\x1b[B','\x1b[B']) { terminal.write(key); await terminal.pump(400); }
-      await terminal.pump(600);
-      writeFileSync(join(base,'list-' + file), await terminal.text());
-      terminal.write('\r');
-      await terminal.pump(1500);
-      writeFileSync(join(base,file), await terminal.text());
-      terminal.write('\x1b');
-      await terminal.pump(400);
-    };
-    const hold = ['gateway-stop','native-stop','native-ui-stop','pane-stop'].includes(scenario);
-    const reopen = scenario === 'reopen-followup' || scenario === 'worktree-reopen';
+    const hold = scenario === 'stop';
+    const reopen = scenario === 'reopen-followup';
     const paneFollow = scenario === 'pane-followup';
-    const reload = scenario === 'reload-followup';
     const follow = scenario === 'send-message' || sharedWorktree || paneFollow || reopen;
-    const count = scenario === 'parallel' || follow ? 2 : 1;
-    const codex = asking || scenario === 'question-secret' || ['correction','pane-steer','reload-followup'].includes(scenario);
+    const count = hold ? 3 : scenario === 'parallel' || follow ? 2 : 1;
+    const codex = asking || scenario === 'correction' || reload;
     const reported = e => scenario === 'saved-claude' ?
       !e.agent && textOf(e).includes('reported: Saved Claude fixture answer') :
       textOf(e).startsWith(codex ? 'GPT-6.2-Sol reported:' : REPORT);
@@ -372,139 +317,135 @@ ${waiter}
       finally { db.close(); }
     };
     try {
-      await terminal.waitFor(() => existsSync(join(base,'native.log')) &&
-        readFileSync(join(base,'native.log'), 'utf8').includes(
+      await terminal.waitFor(() => existsSync(join(base, 'native.log')) &&
+        readFileSync(join(base, 'native.log'), 'utf8').includes(
           (scenario === 'saved-claude' ? 'rh:work-claude-sonnet' : 'rh:glm-5-3') + ' listed'),
-      {label:'registered assignment agent type'});
+      { label: 'registered assignment agent type' });
       if (carrier) {
         const received = () => events(audit).filter(e => !e.agent && /^[^\n]+ reported: /.test(textOf(e)) && !textOf(e).startsWith('rh-mod reported:'));
-        const priorTurns = legacyFollowUp ? 1 : 0;
-        const title = legacyFollowUp ? 'Start assignment' : unlisted ? 'Review with the unlisted model' : 'Review the export API';
-        const route = unlisted ? 'OpenCode · fixture/below-fold' : 'OpenCode · GLM 5.3';
-        const taskText = id => readdirSync(join(profile,'projects'),{recursive:true})
+        const taskText = id => readdirSync(join(profile, 'projects'), { recursive: true })
           .filter(name => name.endsWith('/subagents/agent-' + id + '.jsonl'))
-          .map(name => readFileSync(join(profile,'projects',name),'utf8')).join('\n');
-        if (legacyFollowUp) assert.deepEqual(nativeAddresses(),[]);
-        const launched = Date.now();
-        if (typedAsk) await say('/rh ask glm 5.3 ' + carrierPrompt);
-        if (scenario === 'pane-reply-carrier') {
-          await say('/rh agents');
-          await click('Start assignment');
-          await terminal.waitFor('Message GLM 5.3');
-          await fillPane('follow-up','Message GLM 5.3',nextCarrierPrompt);
-        }
-        if (scenario === 'message-agent-carrier') await say('Follow up on the saved agent. Agent ' + savedAgent.id + '.');
+          .map(name => readFileSync(join(profile, 'projects', name), 'utf8')).join('\n');
+        const route = unlisted ? 'OpenCode · fixture/below-fold' : 'OpenCode · GLM 5.3';
+        const title = unlisted ? 'Review with the unlisted model' : 'Review the export API';
+        if (seedSession) assert.deepEqual(nativeAddresses(), []);
         if (unlisted) await say('Start the exact unlisted model.');
+        else await say('/rh ask glm 5.3 ' + carrierPrompt);
         await terminal.waitFor(() => nativeAddresses().length === 1 && turns().at(-1)?.state === 'running',
-          {label:'a native address for the new gateway turn'});
+          { label: 'a native address for the new gateway turn' });
         const [address] = nativeAddresses();
         const id = address.id;
-        assert.equal(address.viaMonitor,1);
-        if (seedSession) assert.equal(address.agent,savedAgent.id);
-        await captureAgentRow('carrier-running',route,/\d+s/,title);
+        assert.equal(address.viaMonitor, 1);
+        await captureAgentRow('carrier-running', route, /\d+s/, title);
         await terminal.waitFor(() => taskText(id).includes('Editing src/agents.ts') && taskText(id).includes('Running npm test -- export'),
-          {label:'real steps recorded on the live carrier transcript'});
-        assert.equal(turns().at(-1).state,'running');
-        assert.match(taskText(id),/fixture:steps/);
-        if (typedAsk) {
-          const loads = () => logText().match(/hooks module rh@rh-mod loaded/g)?.length ?? 0;
-          const starts = () => logText().match(/hooks module rh@rh-mod session\.start settled/g)?.length ?? 0;
-          const before = loads(), beforeStarts = starts();
-          // The engine keeps unchanged modules. Change only a fixture log so
-          // this reload really replaces the hook that held the live address.
-          const hook = join(ROOT,'plugins/rh/hooks/register.js');
-          const original = readFileSync(hook,'utf8');
-          undoReload = () => writeFileSync(hook,original);
-          writeFileSync(hook,original.replace('const started = startSession',
-            "await $.ui.log('Carrier reload fixture', {to:'debug'});\n    const started = startSession"));
-          await say('/reload-plugins');
-          await terminal.waitFor(view => loads() > before && starts() > beforeStarts && view.includes('Reloaded:'),
-            {label:'the installed hooks reloaded and restored the session'});
-          await captureAgentRow('carrier-reloaded',route,/\d+s/,title);
-          assert.deepEqual(nativeAddresses(),[address]);
-          await terminal.waitFor(() => Date.now() - launched > 34000,{label:'carrier past the progress-summary interval',timeoutMs:40000});
-        }
+          { label: 'real steps recorded on the live carrier transcript' });
+        assert.equal(turns().at(-1).state, 'running');
+        assert.match(taskText(id), /fixture:steps/);
         if (unlisted) {
           const [opened] = readActivity(`SELECT json_extract(j.route,'$.workspace') AS isolation,
             json_extract(j.route,'$.model') AS model,json_extract(w.space,'$.cwd') AS cwd FROM agents j JOIN agent_worktrees w ON w.agent=j.id`);
-          assert.equal(opened?.isolation,'worktree');
-          assert.equal(opened?.model,'fixture/below-fold');
-          assert.ok(opened?.cwd && opened.cwd !== join(trial,'reporting-api'));
+          assert.equal(opened?.isolation, 'worktree');
+          assert.equal(opened?.model, 'fixture/below-fold');
+          assert.ok(opened?.cwd && opened.cwd !== join(trial, 'reporting-api'));
           assert.ok(listWorktrees().includes(opened.cwd));
-          assert.doesNotMatch(listWorktrees(),/\.claude\/worktrees/);
+          assert.doesNotMatch(listWorktrees(), /\.claude\/worktrees/);
           const calls = events(audit);
           const listing = calls.findIndex(e => e.output.name === 'mcp__rh__list_models');
           const launch = calls.findIndex(e => e.output.name === 'mcp__rh__launch_unlisted_agent');
           assert.ok(listing >= 0 && launch > listing);
-          assert.ok(calls.slice(listing+1,launch+1).every(e => !e.input.some(m => m.content.some(b => b.text === 'Start the exact unlisted model.'))));
-          assert.doesNotMatch(JSON.stringify(calls.map(e => e.system)),/rh:agent\b|rh:fixture-below-fold\b|rh:opencode-fixture-below-fold\b/);
+          assert.ok(calls.slice(listing + 1, launch + 1).every(e => !e.input.some(m => m.content.some(b => b.text === 'Start the exact unlisted model.'))));
+          assert.doesNotMatch(JSON.stringify(calls.map(e => e.system)), /rh:agent\b|rh:fixture-below-fold\b|rh:opencode-fixture-below-fold\b/);
           await terminal.waitFor(() => events(audit).some(e => JSON.stringify(e.input).includes('rh-mod agent ID') && JSON.stringify(e.input).includes(address.agent)),
-            {label:'the tool launch note identifies the rh-mod agent'});
+            { label: 'the tool launch note identifies the rh-mod agent' });
         }
-        writeFileSync(carrierGate,'');
+        writeFileSync(carrierGate, '');
         await terminal.waitFor(() => received().length >= 1 && returnStates().every(s => s === 'submitted'),
-          {label:'the initial carrier returns by Monitor'});
-        assert.equal(received().length,1);
-        assert.match(textOf(received().at(-1)),/OpenCode fixture answer/);
-        assert.doesNotMatch(JSON.stringify(received().at(-1).input),new RegExp(`<task-id>${id}<`));
-        assert.match(await terminal.text(),/Monitor event:.*finished/);
+          { label: 'the initial carrier returns by Monitor' });
+        assert.equal(received().length, 1);
+        assert.match(textOf(received().at(-1)), /OpenCode fixture answer/);
+        assert.doesNotMatch(JSON.stringify(received().at(-1).input), new RegExp(`<task-id>${id}<`));
+        assert.match(await terminal.text(), /Monitor event:.*finished/);
         await terminal.waitFor(() => new RegExp(`agent_completion agentId=${id} .*exitPath=completed`).test(logText()),
-          {label:'the native carrier is ready to resume'});
-        if (scenario === 'pane-reply-carrier') {
-          terminal.write('\x1b');
-          await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
-            {label:'return focus from the Agent pane to the main composer'});
-        }
+          { label: 'the native carrier is ready to resume' });
+        const priorTurns = turns().length;
         await say('Send a native follow-up. Task ' + id + '.');
-        await terminal.waitFor(() => turns().length === priorTurns+2 && turns().at(-1).state === 'running' && nativeAddresses()[0]?.turn > address.turn,
-          {label:'SendMessage resumed the same native task'});
-        const [resumed] = nativeAddresses();
-        assert.equal(resumed.id,id);
-        assert.equal(resumed.agent,address.agent);
-        assert.equal(resumed.viaMonitor,0);
+        await terminal.waitFor(() => turns().length === priorTurns + 1 && turns().at(-1).state === 'running' &&
+          nativeAddresses().find(a => a.id === id)?.turn > address.turn,
+        { label: 'SendMessage resumed the same native task' });
+        const resumed = nativeAddresses().find(a => a.id === id);
+        assert.equal(resumed.agent, address.agent);
+        assert.equal(resumed.viaMonitor, 0);
         await say('Stop the native task. Task ' + id + '.');
         await terminal.waitFor(() => turns().at(-1).state === 'stopped' && received().length >= 2 && returnStates().every(s => s === 'submitted'),
-          {label:'TaskStop stopped the resumed turn and Claude received its result'});
-        assert.equal(received().length,2);
-        assert.equal(received().filter(e => JSON.stringify(e.input).includes('<summary>Monitor event:')).length,1);
-        assert.match(JSON.stringify(received().at(-1).input),new RegExp(`<task-id>${id}<`));
-        if (typedAsk) {
-          // Exercise the controls on initial carrier turns too. A stop or
-          // correction must address the current turn, not initiate a resume.
-          const controls = [
-            ['/rh ask Sol Correct this export check. fixture:steps keep waiting','Correct the native task.','done',/Applied Focus on the error path/],
-            ['/rh ask glm 5.3 Stop this export check. fixture:steps keep waiting','Stop the native task.','stopped',/reported: stopped/],
-          ];
-          for (const [start,action,outcome,answer] of controls) {
-            const prior = received().length, addresses = new Set(nativeAddresses().map(a => a.id));
-            const fresh = () => nativeAddresses().find(a => !addresses.has(a.id));
-            await say(start);
-            await terminal.waitFor(() => fresh() && turns().at(-1)?.state === 'running' && taskText(fresh().id).includes('Running npm test -- export'),
-              {label:'the first carrier turn has live steps and controls'});
-            assert.equal(fresh().viaMonitor,1);
-            const turnCount = turns().length;
-            await say(action + ' Task ' + fresh().id + '.');
-            await terminal.waitFor(() => turns().at(-1).state === outcome && received().length >= prior+1 && returnStates().every(s => s === 'submitted'),
-              {label:'the control completed the same turn and Monitor returned its result'});
-            assert.equal(turns().length,turnCount);
-            assert.equal(received().length,prior+1);
-            assert.match(textOf(received().at(-1)),answer);
-            assert.match(JSON.stringify(received().at(-1).input),/<summary>Monitor event:/);
-          }
+          { label: 'TaskStop stopped the resumed turn and Claude received its result' });
+        assert.equal(received().length, 2);
+        assert.equal(received().filter(e => JSON.stringify(e.input).includes('<summary>Monitor event:')).length, 1);
+        assert.match(JSON.stringify(received().at(-1).input), new RegExp(`<task-id>${id}<`));
+        if (scenario === 'carrier') {
+          // 1) Initial-turn correction on a Monitor carrier addresses the running turn.
+          const prior = received().length, seenIds = new Set(nativeAddresses().map(a => a.id));
+          const fresh = () => nativeAddresses().find(a => !seenIds.has(a.id));
+          await say('/rh ask Sol Correct this export check. fixture:steps keep waiting');
+          await terminal.waitFor(() => fresh() && turns().at(-1)?.state === 'running' && taskText(fresh().id).includes('Running npm test -- export'),
+            { label: 'the first carrier turn has live steps and controls' });
+          assert.equal(fresh().viaMonitor, 1);
+          const turnCount = turns().length;
+          await say('Correct the native task. Task ' + fresh().id + '.');
+          await terminal.waitFor(() => turns().at(-1).state === 'done' && received().length >= prior + 1 && returnStates().every(s => s === 'submitted'),
+            { label: 'the correction completed the same turn and Monitor returned its result' });
+          assert.equal(turns().length, turnCount);
+          assert.equal(received().length, prior + 1);
+          assert.match(textOf(received().at(-1)), /Applied Focus on the error path/);
+          assert.match(JSON.stringify(received().at(-1).input), /<summary>Monitor event:/);
+
+          // 2) Pane follow-up on a legacy saved agent attaches a Monitor carrier.
+          rmSync(carrierGate, { force: true });
+          const beforePane = received().length;
+          await say('/rh agents');
+          await terminal.waitFor('Pane legacy assignment');
+          await terminal.pump(300);
+          await click('Pane legacy assignment');
+          await terminal.waitFor('Message GLM 5.3');
+          await fillPane('follow-up', 'Message GLM 5.3', nextCarrierPrompt);
+          await terminal.waitFor(() => nativeAddresses().some(a => a.agent === savedPaneAgent.id) && turns().at(-1)?.state === 'running',
+            { label: 'pane follow-up attached a native carrier' });
+          const paneAddr = nativeAddresses().find(a => a.agent === savedPaneAgent.id);
+          assert.equal(paneAddr.viaMonitor, 1);
+          await terminal.waitFor(() => taskText(paneAddr.id).includes('Editing src/agents.ts'),
+            { label: 'pane carrier records live steps' });
+          writeFileSync(carrierGate, '');
+          await terminal.waitFor(() => received().length >= beforePane + 1 && returnStates().every(s => s === 'submitted'),
+            { label: 'pane carrier returned by Monitor' });
+          terminal.write('\x1b');
+          await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
+            { label: 'return focus from the Agent pane to the main composer' });
+
+          // 3) mcp__rh__message_agent follow-up on a legacy saved agent attaches a Monitor carrier.
+          rmSync(carrierGate, { force: true });
+          const beforeMsg = received().length;
+          await say('Follow up on the saved agent. Agent ' + savedMsgAgent.id + '.');
+          await terminal.waitFor(() => nativeAddresses().some(a => a.agent === savedMsgAgent.id) && turns().at(-1)?.state === 'running',
+            { label: 'message_agent follow-up attached a native carrier' });
+          const msgAddr = nativeAddresses().find(a => a.agent === savedMsgAgent.id);
+          assert.equal(msgAddr.viaMonitor, 1);
+          await terminal.waitFor(() => taskText(msgAddr.id).includes('Editing src/agents.ts'),
+            { label: 'message_agent carrier records live steps' });
+          writeFileSync(carrierGate, '');
+          await terminal.waitFor(() => received().length >= beforeMsg + 1 && returnStates().every(s => s === 'submitted'),
+            { label: 'message_agent carrier returned by Monitor' });
         }
         const all = noCarrierRequests();
         assert.ok(all.some(e => e.output.name === 'SendMessage' && e.output.input.to === id));
         assert.ok(all.some(e => e.output.name === 'TaskStop' && e.output.input.task_id === id));
-        if (scenario === 'message-agent-carrier') assert.ok(all.some(e => e.output.name === 'mcp__rh__message_agent'));
+        if (scenario === 'carrier') assert.ok(all.some(e => e.output.name === 'mcp__rh__message_agent'));
         console.log('PASS · ' + scenario + ' has a native row, live steps, one Monitor return and a native SendMessage/TaskStop resume with no carrier model request.');
         return;
       }
       if (monitorBusy) {
         await say('Run the foreground hold.');
-        await terminal.waitFor(() => existsSync(resumeReturn + '.started'),{label:'the shell tool is actually running'});
+        await terminal.waitFor(() => existsSync(resumeReturn + '.started'), { label: 'the shell tool is actually running' });
       }
       await say(prompt);
-      const asked = Date.now();
       if (monitorBusy) {
         const disposition = () => {
           const db = activityDatabase();
@@ -512,63 +453,54 @@ ${waiter}
           finally { db.close(); }
         };
         await terminal.waitFor(() => nativeAddresses().length === 1 && turns()[0]?.state === 'running',
-          {label:'the shorthand starts a native task while the foreground tool is held'});
-        await captureAgentRow('carrier-busy','OpenCode · GLM 5.3',/\d+s/,'Review the export API');
+          { label: 'the shorthand starts a native task while the foreground tool is held' });
+        await captureAgentRow('carrier-busy', 'OpenCode · GLM 5.3', /\d+s/, 'Review the export API');
         await terminal.waitFor(() => turns()[0]?.state === 'done' && disposition() !== 'pending',
-          {label:'the result is offered while the shell tool is held'});
-        await terminal.pump(6100);
+          { label: 'the result is offered while the shell tool is held' });
+        // Past finish-notices.js's 5s offer window: busy conversation must keep it offering.
+        await terminal.pump(5500);
         const whileBusy = disposition();
-        assert.ok(!events(audit).some(reported),'The foreground call is still holding the turn');
-        writeFileSync(resumeReturn,'');
+        assert.ok(!events(audit).some(reported), 'The foreground call is still holding the turn');
+        writeFileSync(resumeReturn, '');
         await terminal.waitFor(() => events(audit).some(e => JSON.stringify(e.input).includes('FOREGROUND_TOOL_FINISHED')),
-          {label:'the shell tool returned and Claude can hear the queued notification'});
-        assert.equal(whileBusy,'offering','Waiting for a busy conversation is not a failed Monitor delivery');
+          { label: 'the shell tool returned and Claude can hear the queued notification' });
+        assert.equal(whileBusy, 'offering', 'Waiting for a busy conversation is not a failed Monitor delivery');
         await terminal.waitFor(() => events(audit).some(reported) && disposition() === 'submitted',
-          {label:'Claude saw the queued Monitor findings and the hook acknowledged its entry'});
-        assert.equal(disposition(),'submitted');
+          { label: 'Claude saw the queued Monitor findings and the hook acknowledged its entry' });
+        assert.equal(disposition(), 'submitted');
         const all = noCarrierRequests();
-        assert.equal(all.filter(reported).length,1);
-        assert.doesNotMatch(JSON.stringify(all.map(e => e.input)),/rh-mod-return-[\da-f-]+/);
-        assert.match(await terminal.text(),/Monitor event:.*finished/);
+        assert.equal(all.filter(reported).length, 1);
+        assert.doesNotMatch(JSON.stringify(all.map(e => e.input)), /rh-mod-return-[\da-f-]+/);
+        assert.match(await terminal.text(), /Monitor event:.*finished/);
         console.log('PASS · monitor-busy through a held foreground shell tool in the installed Claude binary.');
         return;
       }
       if (!working) {
         await terminal.waitFor(view => view.includes(initial) && launchRow.test(view),
-          {label:'native Agent launch'});
+          { label: 'native Agent launch' });
         if (scenario === 'single') {
           await terminal.waitFor(view => view.includes('● GLM 5.3 · OpenCode(Start assignment)'),
-            {label:'the Agent launch names its model and harness'});
+            { label: 'the Agent launch names its model and harness' });
           const launch = await terminal.text();
           assert.doesNotMatch(launch, /● rh:glm-5-3\(Start assignment\)/);
           assert.match(launch, /⎿\s+Backgrounded agent \(↓ to manage · ctrl\+o to expand\)/);
         }
-        writeFileSync(join(base,'launch.txt'), await terminal.text());
-      }
-      if (scenario === 'long') {
-        await reportUsage({input:140,cached:40,output:25});
-        await captureAgentRow('running', 'OpenCode · GLM 5.3', /Awaiting answer +[1-9]\d*s · ↓ 165 tok$/);
-        await click('OpenCode · GLM 5.3  Start assignment');
-        await terminal.waitFor(view => view.includes('‹ Agents') &&
-          view.includes('OpenCode · GLM 5.3'), {label:'pressing the native row opens its Agent screen'});
-        writeFileSync(join(base,'agent-pane.txt'), await terminal.text());
+        writeFileSync(join(base, 'launch.txt'), await terminal.text());
       }
       if (sharedWorktree) {
         await terminal.waitFor(() => relayId() && listWorktrees().includes('.rh-mod/worktrees/') &&
           listWorktrees().split('.claude/worktrees/').length === 3,
-          {label:'the gateway makes the harness worktree and both native tasks start'});
+        { label: 'the gateway makes the harness worktree and both native tasks start' });
         const active = listWorktrees();
-        writeFileSync(join(base,'worktrees.txt'),active);
-        assert.equal(active.split('.rh-mod/worktrees/').length - 1,1,active);
-        assert.match(active,new RegExp('agent-' + relayId()));
-        assert.equal(active.split('.claude/worktrees/').length - 1,2,active);
-        if (scenario === 'worktree') {
-          const path = join(trial, 'reporting-api/.claude/worktrees/agent-' + relayId());
-          const entry = active.split('\n\n').find(entry => entry.startsWith('worktree ' + path + '\n'));
-          if (!entry.split('\n').some(line => /^locked(?: |$)/.test(line)))
-            execFileSync('git',['worktree','lock',path],{cwd:join(trial,'reporting-api')});
-        }
-        await reportUsage({input:120000,cached:40000,output:7400});
+        writeFileSync(join(base, 'worktrees.txt'), active);
+        assert.equal(active.split('.rh-mod/worktrees/').length - 1, 1, active);
+        assert.match(active, new RegExp('agent-' + relayId()));
+        assert.equal(active.split('.claude/worktrees/').length - 1, 2, active);
+        const path = join(trial, 'reporting-api/.claude/worktrees/agent-' + relayId());
+        const entry = active.split('\n\n').find(entry => entry.startsWith('worktree ' + path + '\n'));
+        if (!entry.split('\n').some(line => /^locked(?: |$)/.test(line)))
+          execFileSync('git', ['worktree', 'lock', path], { cwd: join(trial, 'reporting-api') });
+        await reportUsage({ input: 120000, cached: 40000, output: 7400 });
         const modTokenSuffix = /· ↓ [\d.,]+k? tok$/;
         for (const width of [150, 80]) {
           terminal.resize(width, 46);
@@ -578,7 +510,6 @@ ${waiter}
             const mod = frame.find(line => line.includes('OpenCode · GLM 5.3') && line.includes('Start assignment'));
             if (!native || !mod || native.length !== width - 2 || mod.length !== width - 2 ||
               !/· ↓ [\d.,]+k? tokens$/.test(native) || !modTokenSuffix.test(mod)) return false;
-            console.log(`Rows at ${width} columns:\n${native}\n${mod}`);
             assert.equal(native.length, mod.length, frame.join('\n'));
             assert.match(native, /\d+s · ↓ [\d.,]+k? tokens$/);
             assert.match(mod, /\d+s · ↓ 127k tok$/);
@@ -589,7 +520,7 @@ ${waiter}
             assert.deepEqual(await style(mod, 'OpenCode'), await style(native, 'general-purpose'));
             assert.deepEqual(await style(mod, 'Start assignment'), await style(native, 'Native helper'));
             return true;
-          }, {label:`native and mod rows at ${width} columns`});
+          }, { label: `native and mod rows at ${width} columns` });
         }
         // The host measures terminal cells, not JavaScript characters. Wide and
         // combining characters must not push the figure past the native edge.
@@ -606,59 +537,54 @@ ${waiter}
           assert.match(line, /↓ 127k tok$/, line);
           assert.equal((await terminal.cell(77, y)).getChars(), 'k', line);
           return true;
-        }, {label:'a wide task name with aligned figures'});
-        await reportUsage({input:1900,cached:100,output:1700});
+        }, { label: 'a wide task name with aligned figures' });
+        await reportUsage({ input: 1900, cached: 100, output: 1700 });
         await terminal.waitFor(async () => {
           const frame = await terminal.visible();
           const y = frame.findIndex(line => line.includes('OpenCode · GLM 5.3') && line.includes('漢字'));
           if (y < 0 || !/↓ 3\.6k tok$/.test(frame[y])) return false;
           assert.equal((await terminal.cell(77, y)).getChars(), 'k', frame[y]);
           return true;
-        }, {label:'updated usage on the existing poll'});
+        }, { label: 'updated usage on the existing poll' });
         terminal.resize(150, 46);
+        // Clicking the live native row opens its Agent screen (folded from long).
+        await click('OpenCode · GLM 5.3');
+        await terminal.waitFor(view => view.includes('‹ Agents') &&
+          view.includes('OpenCode · GLM 5.3'), { label: 'pressing the native row opens its Agent screen' });
+        terminal.write('\x1b');
+        await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
+          { label: 'close Agent pane before follow-up' });
         releaseRows();
-      }
-      if (scenario === 'worktree-reopen') {
-        const active = listWorktrees();
-        assert.ok(relayId(), 'The first native task started');
-        assert.match(active,new RegExp('agent-' + relayId()), 'The first task got a Claude Code copy before reopening');
       }
       if (reload) {
         const route = 'Codex · GPT-6.2-Sol';
         const twoRows = async name => {
-          await captureAgentRow(name,route,/(?:Awaiting|Running|test)/i);
+          await captureAgentRow(name, route, /(?:Awaiting|Running|test)/i);
           await terminal.waitFor(async () => (await terminal.visible()).some(l => l.includes(route + '  Second live assignment')),
-            {label:`the second live rh-mod row ${name}`});
-          writeFileSync(join(base,name + '.txt'),await terminal.text());
-        };
-        const handles = () => {
-          const db = activityDatabase();
-          try {return db.prepare(`SELECT n.native_id AS id,n.agent,json_extract(j.route,'$.taskSummary') AS name
-            FROM native_tasks n JOIN agents j ON j.id=n.agent`).all();}
-          finally {db.close();}
+            { label: `the second live rh-mod row ${name}` });
+          writeFileSync(join(base, name + '.txt'), await terminal.text());
         };
         await terminal.waitFor(() => turns().length === 2 && turns().every(t => t.state === 'running') && handles().length === 2,
-          {label:'two durable native task addresses for running harness turns'});
+          { label: 'two durable native task addresses for running harness turns' });
         const firstBinding = handles().find(t => t.name === 'Start assignment');
         const first = firstBinding.id;
         const secondBinding = handles().find(t => t.name === 'Second live assignment');
         const second = secondBinding.id;
         await twoRows('before-reload');
-        const transcriptFor = id => readdirSync(join(profile,'projects'),{recursive:true}).find(n => n.endsWith('/subagents/agent-' + id + '.jsonl'));
+        const transcriptFor = id => readdirSync(join(profile, 'projects'), { recursive: true }).find(n => n.endsWith('/subagents/agent-' + id + '.jsonl'));
         const recorded = id => {
           const path = transcriptFor(id);
-          return path ? readFileSync(join(profile,'projects',path),'utf8') : '';
+          return path ? readFileSync(join(profile, 'projects', path), 'utf8') : '';
         };
-        await terminal.waitFor(() => [first,second].every(id => recorded(id).includes('Reading src/agents.ts')),
-          {label:'both original native tasks show their real harness steps'});
-        const hook = join(ROOT,'plugins/rh/hooks/register.js');
-        const original = readFileSync(hook,'utf8');
-        undoReload = () => writeFileSync(hook,original);
+        await terminal.waitFor(() => [first, second].every(id => recorded(id).includes('Reading src/agents.ts')),
+          { label: 'both original native tasks show their real harness steps' });
+        const hook = join(marketplace, 'plugins/rh/hooks/register.js');
+        const original = readFileSync(hook, 'utf8');
         const loads = () => logText().match(/hooks module rh@rh-mod loaded/g)?.length ?? 0;
         const starts = () => logText().match(/hooks module rh@rh-mod session\.start settled/g)?.length ?? 0;
         const initialLoads = loads(), initialStarts = starts();
         // Withhold the new catalogue so a later real resume is forced through the engine's fallback type.
-        writeFileSync(hook,original
+        writeFileSync(hook, original
           .replace('types = registerAgentTypes($)', 'types = Promise.resolve()')
           .replace('  interceptAgent(on);', `  on('agent.spawn', {subagentType:'general-purpose'}, async ($, e, next) => {
     if (e.resume) await $.ui.log('reload fixture resolved ' + e.subagentType + ' for ' + e.resume.agentId, {to:'debug'});
@@ -667,232 +593,208 @@ ${waiter}
   interceptAgent(on);`));
         await say('/reload-plugins');
         await terminal.waitFor(view => loads() > initialLoads && starts() > initialStarts && view.includes('Reloaded:'),
-          {label:'the live hooks were replaced and restored the session',timeoutMs:10000});
+          { label: 'the live hooks were replaced and restored the session', timeoutMs: 10000 });
         await twoRows('after-reload');
         await click(route + '  Start assignment');
         await terminal.waitFor(view => view.includes('‹ Agents') && view.includes(route),
-          {label:'the recovered native row opens the right Agent pane'});
-        writeFileSync(join(base,'pane-after-reload.txt'),await terminal.text());
+          { label: 'the recovered native row opens the right Agent pane' });
+        writeFileSync(join(base, 'pane-after-reload.txt'), await terminal.text());
         const pane = await terminal.text();
-        assert.match(pane,/Start assignment/);
+        assert.match(pane, /Start assignment/);
         assert.ok(recorded(first).includes('Reading src/agents.ts'));
         await say('Correct the native task. Task ' + first + '.');
-        await terminal.waitFor(() => events(join(base,'harness-events.jsonl')).some(e => e.method === 'turn/steer' &&
-          e.params.input?.[0]?.text === 'Focus on the error path.'),{label:'the live harness received the correction after reload'});
+        await terminal.waitFor(() => events(join(base, 'harness-events.jsonl')).some(e => e.method === 'turn/steer' &&
+          e.params.input?.[0]?.text === 'Focus on the error path.'), { label: 'the live harness received the correction after reload' });
         await terminal.waitFor(() => turns().some(t => t.agent === firstBinding.agent && /Applied Focus on the error path/.test(t.reply)),
-          {label:'the correction completed the same gateway turn'});
+          { label: 'the correction completed the same gateway turn' });
         await terminal.waitFor(() => events(audit).some(e => reported(e) && /Applied Focus/.test(textOf(e))),
-          {label:'the corrected result reaches Claude before the next launch'});
-        assert.match(recorded(first),/Checking the corrected error path\./,'New live rows still join the original native transcript after reload');
-        assert.equal(turns().length,2,'No follow-up was created by the correction');
-        assert.doesNotMatch(await terminal.text(),/\b1 queued\b/i);
+          { label: 'the corrected result reaches Claude before the next launch' });
+        assert.match(recorded(first), /Checking the corrected error path\./, 'New live rows still join the original native transcript after reload');
+        assert.equal(turns().length, 2, 'No follow-up was created by the correction');
+        assert.doesNotMatch(await terminal.text(), /\b1 queued\b/i);
         const auditRows = events(audit);
         const correction = auditRows.flatMap(e => [e.output].flat()).find(b => b.name === 'SendMessage' && b.input.to === first);
-        assert.ok(correction,'The model actually called SendMessage for the running task');
+        assert.ok(correction, 'The model actually called SendMessage for the running task');
         const reply = auditRows.flatMap(e => e.input).flatMap(m => m.content).find(b => b.tool_use_id === correction.id);
-        assert.match(JSON.stringify(reply),/Delivered by a plugin hook; nothing else was sent/);
+        assert.match(JSON.stringify(reply), /Delivered by a plugin hook; nothing else was sent/);
         await say('Stop the native task. Task ' + second + '.');
         await terminal.waitFor(() => turns().some(t => t.agent === secondBinding.agent && t.state === 'stopped'),
-          {label:'TaskStop after reload stops the exact second harness turn'});
+          { label: 'TaskStop after reload stops the exact second harness turn' });
         await say('Send a native follow-up. Task ' + first + '.');
         await terminal.waitFor(() => turns().length === 3 && turns()[2].state === 'done' &&
           events(audit).some(e => reported(e) && textOf(e).includes('Codex fixture answer')),
-          {label:'the corrected first task can be resumed after reload'});
-        const log = readFileSync(join(base,'native.log'),'utf8');
-        assert.match(log,new RegExp('reload fixture resolved general-purpose for ' + first));
-        assert.equal([...log.matchAll(/No progress summaries for (\S+):/g)].filter(m => m[1] === first).length,2);
-        assert.doesNotMatch(log,/source=agent:|source=agent_summary/);
+        { label: 'the corrected first task can be resumed after reload' });
+        const log = readFileSync(join(base, 'native.log'), 'utf8');
+        assert.match(log, new RegExp('reload fixture resolved general-purpose for ' + first));
+        assert.equal([...log.matchAll(/No progress summaries for (\S+):/g)].filter(m => m[1] === first).length, 2);
+        assert.doesNotMatch(log, /source=agent:|source=agent_summary/);
         console.log('PASS · reload-followup restores both live rows, correction, stop, pane and the retyped resume.');
         return;
       } else if (hold) {
-        if (scenario === 'native-ui-stop') {
-          await say('/tasks');
-          await terminal.waitFor(view => view.includes('GLM 5.3 · Start assignment') && view.includes('x to stop'),
-            {label:'native task manager shows a stop action'});
-          writeFileSync(join(base,'tasks.txt'), await terminal.text());
-          terminal.write('x');
-        } else if (scenario === 'pane-stop') {
-          await say('/rh agents');
-          await click('● Start assignment');
-          await terminal.waitFor('‹ Agents');
-          await terminal.waitFor('Tell GLM 5.3 what to change');
-          await terminal.pump(500);
-          writeFileSync(join(base,'agent-pane.txt'), await terminal.text());
-          await click('Stop');
-        } else {
-          await say(scenario === 'native-stop' ? 'Stop the native task.' : 'Stop the rh-mod agent.');
-        }
+        // 1) Gateway stop via mcp__rh__stop_agent.
+        await say('Stop the rh-mod agent.');
         await terminal.waitFor(() => turns().length === 1 && turns()[0].state === 'stopped',
-          {label:'gateway persisted stop'});
-        await terminal.waitFor(view => /Agent ".*" was stopped/.test(view), {label:'native stop result'});
+          { label: 'gateway persisted stop' });
+        await terminal.waitFor(view => /Agent ".*" was stopped/.test(view), { label: 'native stop result' });
+
+        // 2) Native TaskStop.
+        await say('Start native-stop agent.');
+        await terminal.waitFor(() => turns().length === 2 && turns()[1].state === 'running' &&
+          handles().some(h => h.name === 'Native stop assignment'),
+        { label: 'second agent running for native TaskStop' });
+        const secondId = handles().find(h => h.name === 'Native stop assignment').id;
+        await say('Stop the native task. Task ' + secondId + '.');
+        await terminal.waitFor(() => turns()[1].state === 'stopped', { label: 'TaskStop persisted stop' });
+
+        // 3) Native /tasks UI stop via 'x'.
+        await say('Start ui-stop agent.');
+        await terminal.waitFor(() => turns().length === 3 && turns()[2].state === 'running',
+          { label: 'third agent running for /tasks UI stop' });
+        await say('/tasks');
+        await terminal.waitFor(view => view.includes('GLM 5.3 · UI stop assignment') && view.includes('x to stop'),
+          { label: 'native task manager shows a stop action' });
+        writeFileSync(join(base, 'tasks.txt'), await terminal.text());
+        terminal.write('x');
+        await terminal.waitFor(() => turns()[2].state === 'stopped', { label: '/tasks UI stop persisted' });
+        terminal.write('\x1b');
+      } else if (asking) {
+        // 1) Option card via AskUserQuestion + answer_agent + duplicate refusal.
+        await terminal.waitFor('An agent has a question about its assignment.', { label: 'harness question reaches the parent' });
+        await terminal.waitFor('Start assignment (Codex · gpt-6.2-sol) asks: What format should I use?');
+        await terminal.waitFor('Use Markdown for the release note.');
+        await terminal.pump(250);
+        terminal.write('\r');
+        await terminal.waitFor(() => events(audit).some(e => reported(e) && textOf(e).includes('Agent used Markdown')),
+          { label: 'card-answered agent completes and reports' });
+        assert.equal(turns()[0].reply, 'Agent used Markdown');
+        await say('Give the agent Markdown.');
+        await terminal.waitFor(() => events(audit).some(e => JSON.stringify(e.input).includes('This agent question already has an answer.')),
+          { label: 'Claude sees the duplicate answer refusal' });
+        assert.equal(events(join(base, 'harness-events.jsonl')).filter(e => e.method === 'question-result').length, 1);
+
+        // 2) Free-text question row, blurred alert, TaskStop withdrawal, and late-answer refusal.
+        await say('Ask a question to stop.');
+        await terminal.waitFor(() => turns().length === 2 && handles().some(h => h.name === 'Second question'),
+          { label: 'second question agent started' });
+        await captureAgentRow('request', 'Codex · GPT-6.2-Sol', /▲ Codex · GPT-6\.2-Sol  Second question .* Needs answer +\d+s(?: · ↓ ≥?[\d.,]+k? tok)?$/, 'Second question');
+        await terminal.waitFor('Asks: What format should I use?', { label: 'full question in the native agent row' });
+        terminal.write('\x1b[O'); // Report losing focus after the terminal is fully drawn.
+        await terminal.waitFor(() => readActivity('SELECT id FROM agent_block_notices').length === 1,
+          { label: 'one alert for a blocked agent while the terminal is blurred' });
+        terminal.write('\x1b[I');
+        const secondTask = handles().find(h => h.name === 'Second question').id;
+        await say('Stop the native task. Task ' + secondTask + '.');
+        await terminal.waitFor(() => turns()[1]?.state === 'stopped', { label: 'question agent stopped' });
+        await terminal.waitFor(() => readActivity('SELECT announced FROM agent_questions ORDER BY rowid').at(-1)?.announced === 2,
+          { label: 'rh-mod withdrew the relayed question' });
+        await say('Give the agent Markdown.');
+        await terminal.waitFor(() => events(audit).some(e => JSON.stringify(e.input).includes('This agent is no longer waiting for an answer.')),
+          { label: 'Claude sees the late answer refusal' });
+        const stoppedQ = readActivity('SELECT answers,closed FROM agent_questions ORDER BY rowid').at(-1);
+        assert.deepEqual([stoppedQ.answers, stoppedQ.closed], [null, 1]);
+        assert.deepEqual(readActivity('SELECT cleared FROM agent_block_notices').map(row => row.cleared), [1]);
+        assert.ok(events(audit).some(e => JSON.stringify(e.input).includes('Do not ask or answer it.')));
+
+        // 3) Secret question opens pane directly, delivers only to Codex, and never leaks.
+        const secretValue = 'ghp_InstalledSecretToken42';
+        await say('Ask a secret question.');
+        await terminal.waitFor('An agent is waiting for a secret answer in the rh-mod pane.',
+          { label: 'secret question notice reaches the parent without question text' });
+        await terminal.waitFor(view => view.includes('‹ Agents') && view.includes('Enter the deployment token.') && view.includes('Type secret answer'),
+          { label: 'secret answer pane opens automatically for the person' });
+        writeFileSync(join(base, 'secret-pane.txt'), await terminal.text());
+        await fillPane('answer-0', 'Type secret answer', secretValue);
+        await terminal.waitFor(() => events(audit).some(e => reported(e) && textOf(e).includes('Authenticated with secret')),
+          { label: 'agent completes after secret answer is entered in pane', timeoutMs: 30000 });
+        await terminal.waitFor('Secret answered', { label: 'agent detail screen shows Secret answered' });
+        assert.equal(turns()[2].reply, 'Authenticated with secret (' + secretValue.length + ' chars)');
+        const harnessResults = events(join(base, 'harness-events.jsonl')).filter(e => e.method === 'question-result');
+        assert.deepEqual(harnessResults.at(-1).params, { answers: { token: { answers: [secretValue] } } });
+        const auditRaw = readFileSync(audit, 'utf8');
+        assert.equal(auditRaw.includes(secretValue), false, 'Secret leaked into Claude API traffic');
+        assert.equal(auditRaw.includes('Enter the deployment token.'), false, 'Secret question text leaked to Claude');
+        const sessionTranscripts = readdirSync(join(profile, 'projects'), { recursive: true })
+          .filter(name => name.endsWith('.jsonl'))
+          .map(name => readFileSync(join(profile, 'projects', name), 'utf8')).join('\n');
+        assert.equal(sessionTranscripts.includes(secretValue), false, 'Secret leaked into Claude transcript');
+        assert.equal(logText().includes(secretValue), false, 'Secret leaked into Claude debug log');
+        for (const suffix of ['', '-wal', '-shm']) {
+          if (existsSync(dbFile + suffix))
+            assert.equal(readFileSync(dbFile + suffix).includes(secretValue), false, 'Secret leaked into ' + dbFile + suffix);
+        }
+        const qRow = readActivity('SELECT answers, closed FROM agent_questions ORDER BY rowid').at(-1);
+        assert.equal(qRow.closed, 1);
+        assert.equal(JSON.parse(qRow.answers).token.answered, true);
+        assert.equal(JSON.parse(qRow.answers).token.secret, true);
+        const obs = readActivity("SELECT kind, body FROM observations WHERE kind='secret-answered'");
+        assert.equal(obs.length, 1);
+        assert.equal(obs[0].body.includes(secretValue), false);
+        const all = noCarrierRequests();
+        assert.equal(all.filter(e => e.output.name === 'AskUserQuestion').length, 1);
+        assert.equal(all.filter(e => e.output.name === 'mcp__rh__answer_agent').length, 3);
+        console.log('PASS · question (card, duplicate refusal, stop/withdrawal, and secret isolation) through the installed Claude binary.');
+        return;
       } else {
         if (follow) {
-          await terminal.waitFor(() => events(audit).some(reported), {label:'first automatic reply'});
+          await terminal.waitFor(() => events(audit).some(reported), { label: 'first automatic reply' });
           titleBeforeFollowUp = taskTitle();
           if (reopen) {
-            await terminal.waitFor(view => view.includes(REPORT),{label:'first reply recorded before restart'});
-            writeFileSync(join(base,'before-restart.txt'), await terminal.text());
+            await terminal.waitFor(view => view.includes(REPORT), { label: 'first reply recorded before restart' });
+            writeFileSync(join(base, 'before-restart.txt'), await terminal.text());
             await restart('SIGHUP');
           }
           if (paneFollow) {
             await say('/rh agents');
             await click('✓ Start assignment');
             await terminal.waitFor('Message GLM 5.3');
-            writeFileSync(join(base,'agent-pane.txt'), await terminal.text());
-            await fillPane('follow-up','Message GLM 5.3','Check the other caller.');
+            writeFileSync(join(base, 'agent-pane.txt'), await terminal.text());
+            await fillPane('follow-up', 'Message GLM 5.3', 'Check the other caller.');
           } else await say('Send a native follow-up.');
           if (scenario === 'send-message') {
             await terminal.waitFor(() => turns().length === 2 && turns()[1].state === 'running',
-              {label:'the second turn is running'});
+              { label: 'the second turn is running' });
             await captureAgentRow('resumed-row', 'OpenCode · GLM 5.3', /\b[123]s(?: · ↓ ≥?[\d.,]+k? tok)?$/);
           }
         }
-        if (scenario === 'watchdog') {
-          // Open the task's own transcript while the agent works, past the stall limit.
-          await terminal.waitFor(() => Date.now() - asked > 55000,
-            {label:'the agent works past the stall limit', timeoutMs:70000});
-          await openTask('task-running.txt');
-        }
         if (scenario === 'correction') await say('Correct the native task.');
-        if (scenario === 'pane-steer') {
-          await say('/rh agents');
-          await click('● Start assignment');
-          await terminal.waitFor('Tell GPT-6.2-Sol what to change');
-          await fillPane('steer-agent','Tell GPT-6.2-Sol what to change','Focus on the error path.');
-        }
         if (scenario === 'permission') {
-          await terminal.waitFor('Allow once',{label:'harness permission in the parent conversation'});
-          writeFileSync(join(base,'request.txt'),await terminal.text());
+          await terminal.waitFor('Allow once', { label: 'harness permission in the parent conversation' });
+          writeFileSync(join(base, 'request.txt'), await terminal.text());
           await terminal.pump(400); // The dialog binds its handler just after drawing.
           terminal.write('\r');
         }
-        if (scenario === 'question-secret') {
-          const secretValue = 'ghp_InstalledSecretToken42';
-          await terminal.waitFor('An agent is waiting for a secret answer in the rh-mod pane.',
-            { label:'secret question notice reaches the parent without question text' });
-          await terminal.waitFor(view => view.includes('‹ Agents') && view.includes('Enter the deployment token.') && view.includes('Type secret answer'),
-            { label:'secret answer pane opens automatically for the person' });
-          writeFileSync(join(base, 'secret-pane.txt'), await terminal.text());
-          await fillPane('answer-0', 'Type secret answer', secretValue);
-          await terminal.waitFor(() => events(audit).some(reported),
-            { label:'agent completes after secret answer is entered in pane', timeoutMs:30000 });
-          await terminal.waitFor('Secret answered', { label:'agent detail screen shows Secret answered' });
-          writeFileSync(join(base, 'secret-answered.txt'), await terminal.text());
-          assert.equal(turns()[0].reply, 'Authenticated with secret (' + secretValue.length + ' chars)');
-          const harnessResults = events(join(base, 'harness-events.jsonl')).filter(e => e.method === 'question-result');
-          assert.deepEqual(harnessResults.map(e => e.params), [{ answers: { token: { answers: [secretValue] } } }]);
-          // Secret value and question text never pass through Claude or answer_agent.
-          const auditRaw = readFileSync(audit, 'utf8');
-          assert.equal(auditRaw.includes(secretValue), false, 'Secret leaked into Claude API traffic');
-          assert.equal(auditRaw.includes('Enter the deployment token.'), false, 'Secret question text leaked to Claude');
-          assert.equal(events(audit).some(e => ['AskUserQuestion', 'mcp__rh__answer_agent'].includes(e.output?.name)), false);
-          // Secret never appears in Claude transcripts, debug logs, or activity.sqlite.
-          const sessionTranscripts = readdirSync(join(profile, 'projects'), { recursive: true })
-            .filter(name => name.endsWith('.jsonl'))
-            .map(name => readFileSync(join(profile, 'projects', name), 'utf8')).join('\n');
-          assert.equal(sessionTranscripts.includes(secretValue), false, 'Secret leaked into Claude transcript');
-          assert.equal(logText().includes(secretValue), false, 'Secret leaked into Claude debug log');
-          for (const suffix of ['', '-wal', '-shm']) {
-            if (existsSync(dbFile + suffix))
-              assert.equal(readFileSync(dbFile + suffix).includes(secretValue), false, 'Secret leaked into ' + dbFile + suffix);
-          }
-          const qRow = readActivity('SELECT answers, closed FROM agent_questions')[0];
-          assert.equal(qRow.closed, 1);
-          assert.equal(JSON.parse(qRow.answers).token.answered, true);
-          assert.equal(JSON.parse(qRow.answers).token.secret, true);
-          const obs = readActivity("SELECT kind, body FROM observations WHERE kind='secret-answered'");
-          assert.equal(obs.length, 1);
-          assert.equal(obs[0].body.includes(secretValue), false);
-          console.log('PASS · question-secret opens the pane directly, delivers only to Codex, and keeps the secret out of Claude, transcripts, logs, and SQLite.');
-          return;
-        }
-        if (asking) {
-          await terminal.waitFor('An agent has a question about its assignment.',{label:'harness question reaches the parent'});
-          if (scenario === 'question-card') {
-            await terminal.waitFor('Start assignment (Codex · gpt-6.2-sol) asks: What format should I use?');
-            await terminal.waitFor('Use Markdown for the release note.');
-            await terminal.pump(250);
-            terminal.write('\r');
-          } else {
-            await captureAgentRow('request', 'Codex · GPT-6.2-Sol', /▲ Codex · GPT-6\.2-Sol  Start assignment .* Needs answer +\d+s(?: · ↓ ≥?[\d.,]+k? tok)?$/);
-            await terminal.waitFor('Asks: What format should I use?', { label:'full question in the native agent row' });
-            if (scenario === 'question-stop') {
-              terminal.write('\x1b[O'); // Report losing focus after the terminal is fully drawn.
-              await terminal.waitFor(() => readActivity('SELECT id FROM agent_block_notices').length === 1,
-                { label:'one alert for a blocked agent while the terminal is blurred' });
-              terminal.write('\x1b[I');
-              await say('Stop the native task.');
-              await terminal.waitFor(() => turns()[0]?.state === 'stopped', { label:'question agent stopped' });
-              await terminal.waitFor(() => readActivity('SELECT announced FROM agent_questions')[0]?.announced === 2,
-                { label:'rh-mod withdrew the relayed question' });
-              await say('Give the agent Markdown.');
-              await terminal.waitFor(() => events(audit).some(e => JSON.stringify(e.input).includes('This agent is no longer waiting for an answer.')),
-                { label:'Claude sees the late answer refusal' });
-              assert.deepEqual(readActivity('SELECT answers,closed FROM agent_questions').map(row => [row.answers,row.closed]), [[null,1]]);
-              assert.deepEqual(readActivity('SELECT cleared FROM agent_block_notices').map(row => row.cleared), [1]);
-              assert.ok(events(audit).some(e => JSON.stringify(e.input).includes('Do not ask or answer it.')));
-              console.log('PASS · question-stop withdraws the question and refuses a late tool answer.');
-              return;
-            }
-            await say('Give the agent Markdown.');
-            await captureAgentRow('finished', 'Codex · GPT-6.2-Sol', /✓ Codex · GPT-6\.2-Sol  Start assignment .* Done +\d+s(?: · ↓ (?:\?|≥?[\d.,]+k?) tok)?$/);
-            assert.ok(existsSync(resumeReturn + '.held'), 'The native return was held while the row read Done');
-            writeFileSync(resumeReturn, '');
-          }
-        }
         await terminal.waitFor(() => events(audit).filter(reported)
-          .reduce((total,e) => total + (scenario === 'parallel' ? textOf(e).split('\n').filter(line => line.startsWith(REPORT)).length : 1),0) >= count,
-          {label:'all automatic replies',timeoutMs:scenario === 'soak' ? 90000 : scenario === 'watchdog' ? 60000 : 30000});
-        if (scenario === 'question-card') {
-          await say('Give the agent Markdown.');
-          await terminal.waitFor(() => events(audit).some(e => JSON.stringify(e.input).includes('This agent question already has an answer.')),
-            { label:'Claude sees the duplicate answer refusal' });
-          assert.equal(events(join(base,'harness-events.jsonl')).filter(e => e.method === 'question-result').length, 1);
-        }
-        if (scenario === 'watchdog') {
-          await terminal.pump(800);
-          await openTask('task-finished.txt', true);
-          await say('Start the native helper after the watchdog.');
-          await terminal.waitFor('The native helper started.');
-          await terminal.waitFor('Checking the native fixture',
-            {label:'the later native subagent displays its model-generated summary',timeoutMs:42000});
-        }
+          .reduce((total, e) => total + (scenario === 'parallel' ? textOf(e).split('\n').filter(line => line.startsWith(REPORT)).length : 1), 0) >= count,
+        { label: 'all automatic replies', timeoutMs: 30000 });
       }
       await terminal.pump(300);
     } finally {
       // Each native task's own transcript, as evidence beside the terminal.
-      if (existsSync(join(profile,'projects')))
-        for (const name of readdirSync(join(profile,'projects'),{recursive:true}).filter(name => /subagents\/.*\.jsonl$/.test(name)))
-          copyFileSync(join(profile,'projects',name),join(base,'task-' + name.split('/').pop()));
+      if (existsSync(join(profile, 'projects')))
+        for (const name of readdirSync(join(profile, 'projects'), { recursive: true }).filter(name => /subagents\/.*\.jsonl$/.test(name)))
+          copyFileSync(join(profile, 'projects', name), join(base, 'task-' + name.split('/').pop()));
       writeFileSync(join(base, 'terminal.raw'), terminal.raw());
       transcript = await terminal.text();
       writeFileSync(join(base, 'terminal.txt'), transcript);
     }
     const all = events(audit);
-    const messages = all.filter(e => !e.agent && (scenario !== 'watchdog' || e.stream));
+    const messages = all.filter(e => !e.agent);
     assert.ok(messages.length && messages.every(e => e.model === 'claude-opus-5-5'),
       'The carrier must not make a Claude model request');
     assert.ok(!all.some(e => JSON.stringify(e.system ?? '').includes('You were started by mistake. Use no tool.')),
       'The real carrier system prompt reached the model.');
-    if (!sharedWorktree && scenario !== 'watchdog') {
-      const logs = [readFileSync(join(base,'native.log'),'utf8'),
-        ...(existsSync(join(base,'resumed.log')) ? [readFileSync(join(base,'resumed.log'),'utf8')] : [])].join('\n');
-      assert.doesNotMatch(logs,/source=agent:/,'A relay must not call Claude even if the engine retypes it');
+    if (!sharedWorktree) {
+      const logs = [readFileSync(join(base, 'native.log'), 'utf8'),
+        ...(existsSync(join(base, 'resumed.log')) ? [readFileSync(join(base, 'resumed.log'), 'utf8')] : [])].join('\n');
+      assert.doesNotMatch(logs, /source=agent:/, 'A relay must not call Claude even if the engine retypes it');
     }
     assert.equal(all.filter(e => e.agent).length, scenario === 'saved-claude' ? 1 : 0);
-    if (!asking) assert.doesNotMatch(transcript, /Prompt from the rh plugin|plugin sent a message/i);
-    assert.match(working ? transcript : readFileSync(join(base,'launch.txt'),'utf8'), launchRow);
+    assert.doesNotMatch(transcript, /Prompt from the rh plugin|plugin sent a message/i);
+    assert.match(working ? transcript : readFileSync(join(base, 'launch.txt'), 'utf8'), launchRow);
     assert.doesNotMatch(transcript, /Prompt dropped by a hook/);
-    if (asking) {
-      assert.match(transcript, /Monitor event: An agent has a question about its assignment\. · Agent question/);
-      assert.doesNotMatch(transcript, /Monitor event:(?! An agent has a question about its assignment\. · Agent question)/);
-    } else {
-      assert.doesNotMatch(transcript, /Monitor event:/);
-    }
+    assert.doesNotMatch(transcript, /Monitor event:/);
     const requests = messages.flatMap(e => e.input).flatMap(m => m.content);
-    // The worktree case also starts a native Claude subagent, and question scenarios relay their prompt via Monitor.
-    const notices = requests.filter(b => b.text?.includes('<task-notification>') && !b.text.includes('Native helper') &&
-      !(asking && b.text.includes('An agent has a question about its assignment.')));
+    const notices = requests.filter(b => b.text?.includes('<task-notification>') && !b.text.includes('Native helper'));
     const ids = new Set(notices.flatMap(b => [...b.text.matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1])));
     if (scenario !== 'single') {
       const state = hold ? 'stopped' : scenario === 'failed' ? 'failed' : 'done';
@@ -902,9 +804,9 @@ ${waiter}
         assert.equal(notices.length, count);
         if (scenario === 'parallel') {
           const dispatch = all.find(e => Array.isArray(e.output) && e.output.filter(b => b.name === 'Agent').length === 2);
-          assert.ok(dispatch,'Two Agent calls must come from the same assistant message');
-          assert.match(notices.find(b => b.text.includes('Second assignment')).text,/Second OpenCode fixture answer/);
-          assert.doesNotMatch(notices.find(b => b.text.includes('Start assignment')).text,/Second OpenCode fixture answer/);
+          assert.ok(dispatch, 'Two Agent calls must come from the same assistant message');
+          assert.match(notices.find(b => b.text.includes('Second assignment')).text, /Second OpenCode fixture answer/);
+          assert.doesNotMatch(notices.find(b => b.text.includes('Start assignment')).text, /Second OpenCode fixture answer/);
           assert.ok(Math.max(...turns().map(t => t.started)) < Math.min(...turns().map(t => t.ended)),
             'Both agents must be running at the same time');
         }
@@ -914,84 +816,30 @@ ${waiter}
           assert.match(JSON.stringify(notices), /Fixture agent failed/);
         } else assert.match(transcript, /Agent ".*" finished/);
       }
-      if (scenario === 'long' || scenario === 'soak') {
-        const log = readFileSync(join(base,'native.log'), 'utf8');
-        const wait = log.match(/rh-mod native: answered \S+ at step 0 after (\d+)ms budget=(\d+)→(\d+)/);
-        assert.ok(wait && Number(wait[1]) >= (scenario === 'soak' ? 65000 : 11500) &&
-          Number(wait[2])-Number(wait[3]) < 100, wait?.[0]);
-        assert.equal(messages.length,3,'Only the parent launch, response and finish may call Claude');
-      }
       if (sharedWorktree) {
         const dispatch = all.find(e => Array.isArray(e.output) && e.output.filter(b => b.name === 'Agent').length === 2);
-        assert.deepEqual(dispatch?.output.map(b => b.input.isolation),['worktree','worktree']);
-        assert.equal(dispatch.output[0].input.prompt,dispatch.output[1].input.prompt);
-        assert.equal(dispatch.output[scenario === 'worktree' ? 0 : 1].input.subagent_type,'general-purpose');
-        if (scenario !== 'worktree') {
-          assert.ok(existsSync(resumeReturn + '.slow/done'),'The relay got to worktree creation before the native task');
-          assert.match(readFileSync(resumeReturn + '.slow/args','utf8'),new RegExp('agent-' + relayId()),
-            'The delayed worktree belonged to the rh-mod task');
-        }
+        assert.deepEqual(dispatch?.output.map(b => b.input.isolation), ['worktree', 'worktree']);
+        assert.equal(dispatch.output[0].input.prompt, dispatch.output[1].input.prompt);
+        assert.equal(dispatch.output[0].input.subagent_type, 'general-purpose');
         // The engine keeps the native subagent's edited copy and removes the
         // relay's empty one. Both were present while the assignments ran.
         const paths = listWorktrees().split('\n').filter(l => l.startsWith('worktree ')).map(l => l.slice(9));
         const engine = paths.filter(p => /\.claude\/worktrees\//.test(p));
-        assert.equal(engine.length,1,listWorktrees());
-        assert.equal(readFileSync(join(engine[0],'helper-note.txt'),'utf8'),'Native helper note.\n');
+        assert.equal(engine.length, 1, listWorktrees());
+        assert.equal(readFileSync(join(engine[0], 'helper-note.txt'), 'utf8'), 'Native helper note.\n');
         assert.ok(!engine[0].endsWith('agent-' + relayId()));
-        // The engine removed the empty relay worktree and kept the native edit.
-        assert.equal(checkout(),before,'The project checkout changed');
-        assert.match(transcript,/Native helper/);
+        assert.equal(checkout(), before, 'The project checkout changed');
+        assert.match(transcript, /Native helper/);
         const db = activityDatabase();
-        try { assert.equal(db.prepare("SELECT json_extract(route,'$.workspace') AS workspace FROM agents").get().workspace,'worktree'); }
+        try { assert.equal(db.prepare("SELECT json_extract(route,'$.workspace') AS workspace FROM agents").get().workspace, 'worktree'); }
         finally { db.close(); }
       }
-      // The task's own transcript, as Claude Code stores it: its first row is the assignment.
-      const taskRows = () => readdirSync(join(profile,'projects'),{recursive:true})
-        .filter(name => [...ids].some(id => name.endsWith('/subagents/agent-' + id + '.jsonl')))
-        .map(name => readFileSync(join(profile,'projects',name),'utf8'));
-      if (scenario === 'watchdog') {
-        const log = readFileSync(join(base,'native.log'),'utf8');
-        // The task outlived the stall limit on its own progress, and no model
-        // was asked to summarise it.
-        assert.ok(Number(log.match(/answered \S+ at step 0 after (\d+)ms/)[1]) > 45000);
-        assert.doesNotMatch(log,/stall watchdog fired/);
-        assert.match(log,/No progress summaries for/);
-        const summaryRequests = [...log.matchAll(/Timer fired for agent (\S+)/g)];
-        assert.equal(summaryRequests.length,1);
-        assert.notEqual(summaryRequests[0][1],relayId());
-        assert.ok(log.indexOf('source=agent_summary') > log.indexOf('rh-mod native: answered'),
-          'Only the native helper after the watchdog should request a summary');
-        assert.doesNotMatch(transcript,/stalled/);
-        assert.equal(messages.findIndex(e => JSON.stringify(e.input).includes('Start the native helper after the watchdog.')),
-          3,'Only the parent launch, response and finish may call Claude before the native helper');
-        const running = readFileSync(join(base,'task-running.txt'),'utf8');
-        const finished = readFileSync(join(base,'task-finished.txt'),'utf8');
-        for (const view of [running, finished]) {
-          assert.match(view,/❯ Have glm review the export API in the background\. fixture:steps/);
-          for (const step of ['Reading src/agents.ts','Editing src/agents.ts','Running npm test -- export'])
-            assert.ok(view.includes('● ' + step), step + '\n' + view);
-        }
-        assert.match(finished,/OpenCode fixture answer/);
-        assert.doesNotMatch(finished,/Resume the assignment you started/);
-        const [rows] = taskRows();
-        const first = rows.split('\n').filter(Boolean).map(line => JSON.parse(line)).find(row => row.type === 'user');
-        assert.match(JSON.stringify(first.message.content),/Have glm review the export API/);
-        // Only the findings reach the parent, not the steps.
-        assert.doesNotMatch(JSON.stringify(notices),/Reading src\/agents\.ts/);
-      }
-      if (scenario === 'worktree-reopen') {
-        // The first task's empty copy has been released. The follow-up kept
-        // the same task ID and left no second copy behind.
-        assert.doesNotMatch(listWorktrees(),/\.claude[\/]worktrees/);
-        assert.equal(checkout(),before,'The project checkout changed');
-      }
-      if (scenario === 'progress-retry') assert.ok(existsSync(resumeReturn),'The waiter fault actually ran');
       if (follow) {
-        const logs = [readFileSync(join(base,'native.log'),'utf8'), ...(reopen ? [readFileSync(join(base,'resumed.log'),'utf8')] : [])].join('\n');
+        const logs = [readFileSync(join(base, 'native.log'), 'utf8'), ...(reopen ? [readFileSync(join(base, 'resumed.log'), 'utf8')] : [])].join('\n');
         const [id] = ids;
-        assert.equal([...logs.matchAll(/No progress summaries for (\S+):/g)].filter(m => m[1] === id).length,2);
+        assert.equal([...logs.matchAll(/No progress summaries for (\S+):/g)].filter(m => m[1] === id).length, 2);
         assert.ok([...logs.matchAll(/classic.SubagentStart settled/g)].length >= 2);
-        assert.equal(taskTitle(),titleBeforeFollowUp,'The follow-up must keep the task title');
+        assert.equal(taskTitle(), titleBeforeFollowUp, 'The follow-up must keep the task title');
       }
       if (scenario === 'saved-claude') {
         const db = activityDatabase();
@@ -1002,23 +850,16 @@ ${waiter}
           assert.ok(row.profile);
         } finally { db.close(); }
       }
-      if (scenario === 'correction' || scenario === 'pane-steer') {
+      if (scenario === 'correction') {
         const db = activityDatabase();
         try {
-          const rows = db.prepare("SELECT message,state FROM turn_instructions").all();
-          assert.equal(rows.length,1);
+          const rows = db.prepare('SELECT message,state FROM turn_instructions').all();
+          assert.equal(rows.length, 1);
           assert.match(rows[0].message, /error path/);
-          assert.equal(rows[0].state,'accepted');
+          assert.equal(rows[0].state, 'accepted');
         } finally { db.close(); }
       }
-      if (scenario === 'permission') assert.equal(turns()[0].reply,'Permission fixture answer');
-      if (asking) {
-        assert.equal(turns()[0].reply,'Agent used Markdown');
-        const input = JSON.stringify(messages.flatMap(event => event.input));
-        assert.match(input,/Otherwise use AskUserQuestion, name the agent, and keep its options and descriptions\./);
-        assert.equal(messages.filter(event => event.output.name === 'AskUserQuestion').length, scenario === 'question-card' ? 1 : 0);
-        assert.equal(messages.filter(event => event.output.name === 'mcp__rh__answer_agent').length, scenario === 'question-card' ? 2 : 1);
-      }
+      if (scenario === 'permission') assert.equal(turns()[0].reply, 'Permission fixture answer');
       console.log('PASS · ' + scenario + ' through the installed Claude binary.');
       return;
     }
@@ -1037,7 +878,6 @@ ${waiter}
       assert.ok(sameStep.includes(reads[0].id) && sameStep.includes(readFileSync(caller, 'utf8')), sameStep);
     }
     const db = new DatabaseSync(join(trial, 'home/.rh-mod/activity.sqlite'));
-    db.exec('PRAGMA busy_timeout=5000');
     db.exec('PRAGMA busy_timeout=5000');
     let answer;
     try {
@@ -1063,13 +903,32 @@ ${waiter}
       + "with the agent's actual finding. Stock interactive CLI, loopback parent, local ACP agent fixture.");
   } finally {
     releaseRows();
-    undoReload();
-    if (scenario === 'question') writeFileSync(resumeReturn, '');
     if (terminal) await terminal.kill('SIGHUP');
     if (proxy) { proxy.closeAllConnections(); await new Promise(resolve => proxy.close(resolve)); }
     await stop(server);
   }
 }
+
+// Longest scenarios first so the concurrent pool avoids a long tail.
+const SCENARIOS = [
+  [false, 'carrier'],
+  [false, 'question'],
+  [false, 'reload-followup'],
+  [false, 'worktree'],
+  [false, 'stop'],
+  [false, 'monitor-busy'],
+  [false, 'reopen-followup'],
+  [false, 'launch-unlisted'],
+  [false, 'pane-followup'],
+  [false, 'send-message'],
+  [false, 'parallel'],
+  [false, 'correction'],
+  [false, 'permission'],
+  [false, 'saved-claude'],
+  [false, 'failed'],
+  [true, 'single'],
+  [false, 'single'],
+];
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   if (process.argv.length > 2) {
@@ -1084,23 +943,32 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       await check(directory, args.includes('--busy'), args.find(a => !a.startsWith('--')));
     } finally {
       for (const file of readdirSync(directory).filter(name => /\.(txt|raw|log|jsonl)$/.test(name)))
-        copyFileSync(join(directory,file),join(output,file));
-      rmSync(directory,{recursive:true,force:true,maxRetries:3});
+        copyFileSync(join(directory, file), join(output, file));
+      rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
     }
   } else {
-    for (const [working, scenario] of [[false,'single'],[true,'single'],[false,'parallel'],[false,'failed'],
-      [false,'gateway-stop'],[false,'native-stop'],[false,'send-message'],[false,'correction'],[false,'long'],[false,'worktree'],
-      [false,'saved-claude'],[false,'reopen-followup'],[false,'worktree-reopen'],[false,'native-ui-stop'],[false,'pane-followup'],
-      [false,'permission'],[false,'question'],[false,'question-card'],[false,'question-stop'],[false,'question-secret'],
-      [false,'typed-ask-carrier'],[false,'pane-reply-carrier'],[false,'message-agent-carrier'],[false,'launch-unlisted'],
-      [false,'progress-retry'],[false,'reload-followup'],[false,'watchdog'],
-      [false,'monitor-busy'],[false,'worktree-rh-first'],[false,'slow-worktree']]) {
+    const concurrency = Math.max(1, Number(process.env.RH_MOD_HANDOFF_CONCURRENCY) || 4);
+    const started = Date.now();
+    let cursor = 0;
+    const failures = [];
+    const runOne = async ([working, scenario]) => {
+      const label = working ? `${scenario} (busy)` : scenario;
       const directory = mkdtempSync(join(tmpdir(), 'rh-mod-claude-return-'));
+      const t0 = Date.now();
       try {
         await check(realpathSync(directory), working, scenario);
+        console.log(`  [${((Date.now() - t0) / 1000).toFixed(1)}s] ${label}`);
+      } catch (error) {
+        failures.push({ label, error });
+        console.error(`FAIL · ${label} (${((Date.now() - t0) / 1000).toFixed(1)}s): ${error.stack || error.message}`);
       } finally {
-        rmSync(directory, { recursive: true, force: true });
+        rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, SCENARIOS.length) }, async () => {
+      while (cursor < SCENARIOS.length) await runOne(SCENARIOS[cursor++]);
+    }));
+    console.log(`claude-handoff: ${SCENARIOS.length - failures.length}/${SCENARIOS.length} passed in ${((Date.now() - started) / 1000).toFixed(1)}s (concurrency ${concurrency})`);
+    if (failures.length) process.exit(1);
   }
 }

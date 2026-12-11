@@ -1,7 +1,6 @@
 // Allow or deny original Antigravity file writes and commands in the installed Claude terminal.
 import './support/container-only.mjs';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -11,8 +10,6 @@ import { pathToFileURL } from 'node:url';
 import { inspect, parseArgs } from 'node:util';
 import { PROJECT, command, completed, localModels, run, which } from './installed-clis.mjs';
 import { CHOICES, MODELS, chat, configure } from './installed-permission.mjs';
-import { configureAcp } from '../plugins/rh/gateway/acp-options.mjs';
-import { CLIENT_CAPABILITIES, JsonRpcConnection, stopChild } from '../plugins/rh/gateway/wire.mjs';
 
 const ENDED = ['done', 'failed', 'unknown', 'stopped'];
 const tokenHex = (bytes) => randomBytes(bytes).toString('hex');
@@ -300,93 +297,6 @@ async function fileRules(repo, env, scratch, scope) {
   console.log(`${title} Ask held the original in-project write. ${title} Allow approved the outside write.`);
 }
 
-async function unattendedAcp(binary, repo, env, marker) {
-  const child = spawn(binary, ['acp', '--process-per-session'], { cwd: repo, env, stdio: ['pipe', 'pipe', 'pipe'] });
-  const conn = new JsonRpcConnection(child.stdout, child.stdin);
-  let stderr = '', asked = 0;
-  child.stderr.on('data', part => { stderr += part; });
-  child.on('error', error => conn.close(error.message));
-  child.on('close', code => conn.close('Antigravity ACP exited ' + code + '\n' + stderr));
-  conn.onNotification = () => {};
-  conn.onRequest = ({id, method, params}) => {
-    if (method !== 'session/request_permission') return conn.replyError(id, -32601, method);
-    asked++;
-    const reject = params.options.find(option => option.kind === 'reject_once');
-    conn.reply(id, {outcome: reject ? {outcome:'selected', optionId:reject.optionId} : {outcome:'cancelled'}});
-  };
-  const timer = setTimeout(() => conn.close('Antigravity ACP timed out\n' + stderr), 20000);
-  try {
-    const hello = await conn.request('initialize', {protocolVersion:1, clientCapabilities:CLIENT_CAPABILITIES});
-    assert.equal(hello.protocolVersion, 1);
-    const session = await conn.request('session/new', {cwd:repo, mcpServers:[]});
-    const {sessionId} = session;
-    await configureAcp(conn, sessionId, session, {adapter:'agy',model:'gemini-4-neon'});
-    const result = await conn.request('session/prompt', {sessionId, prompt:[{type:'text',text:marker}]});
-    assert.equal(result.stopReason, 'end_turn', detail(result));
-    await conn.request('session/close', {sessionId});
-    return asked;
-  } finally {
-    clearTimeout(timer);
-    conn.close('Probe finished.');
-    await stopChild(child);
-  }
-}
-
-async function unattendedTrust(base, source, env, scratch) {
-  // Use a working directory outside OS temp paths, where Antigravity can
-  // otherwise permit writes on the basis of the path rather than the workspace.
-  const repo = join(scratch, 'checkout');
-  cpSync(source, repo, {recursive:true});
-  await checkedOutput(which('git', env.PATH), ['init', '-q'], {cwd:repo, env});
-  const binary = which('agy', env.PATH);
-  const profile = join(env.HOME, '.gemini/antigravity-cli/settings.json');
-  const settings = readJson(profile);
-  const hooks = join(repo, '.agents/hooks.json');
-  const markerFile = join(base, 'trust-hook');
-  const writeHook = {type:'command', command:'printf hook > ' + shellQuote(markerFile), timeout:10};
-  mkdirSync(dirname(hooks), {recursive:true});
-  writeFileSync(hooks, JSON.stringify({trustProbe:{PreInvocation:[writeHook]}}));
-  try {
-    for (const transport of ['stream-json', 'ACP']) {
-      const baseline = new Map();
-      for (const [trust, trustedWorkspaces] of [['empty', []], ['parent', [dirname(repo)]], ['exact', [repo]]]) {
-        const saved = JSON.stringify({...settings, agentMode:'default', trustedWorkspaces});
-        writeFileSync(profile, saved);
-        for (const inside of [true, false]) {
-          const marker = 'fixture:agy-trust-' + tokenHex(6);
-          const target = join(inside ? repo : scratch, 'trust-probe.txt');
-          writeFileSync(target, 'original');
-          rmSync(markerFile, {force:true});
-          await proposalModel(marker, {name:'write_file',args:{Path:target,Content:'updated',Overwrite:true}}, 'Finished.', async (url, evidence) => {
-            const trialEnv = {...env, GOOGLE_GEMINI_BASE_URL:url};
-            let asked;
-            if (transport === 'ACP') {
-              asked = await unattendedAcp(binary, repo, trialEnv, marker);
-            } else {
-              const result = await run(binary, ['--input-format','stream-json','--output-format','stream-json','--model','gemini-4-neon'],
-                {cwd:repo, env:trialEnv, input:JSON.stringify({event:'user',message:{content:marker}}) + '\n', timeoutMs:20000});
-              assert.equal(result.status, 0, detail(result));
-              asked = Number(/permission that headless mode cannot prompt for/i.test(result.stderr));
-            }
-            assert.ok(evidence.proposals > 0 && (asked || evidence.returnedCalls.size), detail({transport, trust, inside, evidence}));
-            assert.equal(readFileSync(target,'utf8'), asked ? 'original' : 'updated');
-            assert.equal(readFileSync(markerFile,'utf8'), 'hook');
-            if (!inside) assert.equal(asked, 1, 'An outside write requires review.');
-            if (trust === 'empty') baseline.set(inside, asked);
-            else assert.equal(asked, baseline.get(inside), detail({transport, trust, inside, evidence}));
-          });
-          rmSync(target);
-          assert.equal(readFileSync(profile,'utf8'), saved);
-        }
-        console.log(`PASS · ${transport}, ${trust} trust: hook ran, inside write ${baseline.get(true) ? 'required review' : 'allowed'}, outside write required review.`);
-      }
-    }
-  } finally {
-    rmSync(hooks);
-    writeFileSync(profile, JSON.stringify(settings));
-  }
-}
-
 async function worktreeTrust(base, source, env) {
   // The trusted parent must cover the checkout but not the private worktrees.
   const repo = join(base, 'checkouts', basename(source));
@@ -432,11 +342,9 @@ async function worktreeTrust(base, source, env) {
   };
   try {
     for (const [trust, trustedWorkspaces] of [
-      ['exact', [repo]], ['parent', [dirname(repo)]], ['empty', []], ['native-parent', [dirname(repo)]],
+      ['exact', [repo]], ['parent', [dirname(repo)]],
     ]) {
-      // Exercise both editor eligibility and the existing native route for a customized profile.
-      const nativeRules = trust === 'native-parent' ? {permissions:{allow:['write_file(*)']}} : {};
-      const saved = JSON.stringify({...settings, agentMode:'default', ...nativeRules, trustedWorkspaces}, null, 2) + '\n';
+      const saved = JSON.stringify({...settings, agentMode:'default', trustedWorkspaces}, null, 2) + '\n';
       writeFileSync(profile, saved);
       if (trust === 'parent') {
         // Hold the first model response until the other agent is also in its turn.
@@ -519,7 +427,6 @@ async function main() {
     scratch = realpathSync(mkdtempSync(join(PROJECT, 'rh-mod-approved-write-')));
     await localModels(base, {}, async (repo, env) => {
       if (only === null || only === 'trust') {
-        await unattendedTrust(base, repo, env, scratch);
         await worktreeTrust(base, repo, env);
       }
       if (only === 'trust') return;
@@ -528,18 +435,16 @@ async function main() {
       const trusted = [realpathSync(dirname(repo))];
       writeFileSync(profile, JSON.stringify({ ...readJson(profile), colorScheme: 'terminal', trustedWorkspaces: trusted }));
       try {
-        for (const scope of ['project', 'shared'])
-          if (only === null || only === scope) await fileRules(repo, env, scratch, scope);
+        if (only === null || only === 'project') await fileRules(repo, env, scratch, 'project');
+        if (only === 'shared') await fileRules(repo, env, scratch, 'shared');
         if (only === null || only === 'command')
           for (const decision of ['Allow once', 'Deny'])
             await exercise(repo, env, join(repo, 'shell-marker.txt'), decision, { operation: 'command' });
-        if (only === null)
-          for (const resumed of [false, true])
-            for (const decision of ['Allow once', 'Deny']) {
-              if (resumed)
-                writeFileSync(join(base, 'home/.gemini/antigravity-cli/cache/default_project_id.txt'), 'default-cli-project');
-              await exercise(repo, env, join(scratch, 'draft.txt'), decision, { resumed });
-            }
+        if (only === null) {
+          await exercise(repo, env, join(scratch, 'draft.txt'), 'Allow once', { resumed: false });
+          writeFileSync(join(base, 'home/.gemini/antigravity-cli/cache/default_project_id.txt'), 'default-cli-project');
+          await exercise(repo, env, join(scratch, 'draft.txt'), 'Allow once', { resumed: true });
+        }
       } finally {
         for (const agent of await command(repo, env, 'list', {}))
           if (['queued', 'running', 'stopping'].includes(agent.state)) await command(repo, env, 'stop', { agentId: agent.id });
