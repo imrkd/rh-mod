@@ -103,13 +103,10 @@ test('discard_agent removes a finished agent through the real gateway', async t 
   const follow = await callTool('message_agent', { agent_id: first.id, message: 'Continue' });
   assert.match(follow.error, /worktree and branch were removed/);
 
-  // The destructive path is no longer a typed command.
+  // The destructive path is not a typed command: /rh with arguments only opens the pane or shows active status.
   const typed = await command(host, { command: 'rh', args: 'discard ' + held.id.slice(0, 8) });
-  assert.equal(typed.text, 'Unknown command "discard". /rh help lists the commands.');
+  assert.equal(typed.text, 'No active agents in this chat. Ask Claude to start one.');
   assert.equal(gateway('status', {session:'owner', agentId:held.id}).removalRequestedAt, undefined);
-  const agentsText = (await command(host, {command:'rh', args:'agents'})).text;
-  assert.match(agentsText, /Done/);
-  assert.doesNotMatch(agentsText, /edits not used|not landed|worktree|kept/i);
 });
 
 test('stop_agent and discard_agent refuse subagents and guard against stale expected_turn', async t => {

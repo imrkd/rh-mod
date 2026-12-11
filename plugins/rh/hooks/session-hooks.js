@@ -14,7 +14,6 @@ import { S, redraw } from './state.js';
 import { pruneWatchedOnClose, readLoop, resetPaneData } from './pane-data.js';
 import { markPaneClosed, resetPaneNavigation } from './pane-navigation.js';
 import { registerTools } from './tools.js';
-import { commandHint } from './command-menu.js';
 import { gateway, resetNodeHelp, showNodeHelpOnce } from './gateway.js';
 
 // Point Claude to the skill before it picks an external agent type.
@@ -49,7 +48,6 @@ export async function startSession($) {
   await $.command.register({
     name: 'rh',
     description: 'Open the Harnesses pane',
-    argumentHint: commandHint,
     immediate: true,
   });
   await registerTools($);

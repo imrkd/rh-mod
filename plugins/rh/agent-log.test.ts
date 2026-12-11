@@ -35,7 +35,7 @@ async function openLog($, on, initial, parts = {}) {
       : op === 'completion' ? null : [];
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  await $.command.run({ command: 'rh', args: 'agents' });
+  await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' });
   const pane = await $.ui.mount({ plugin: 'rh', component: 'Pane', requestId: 'rh-agents', surface: 'terminal',
     viewport: { columns: 120, rows: 48 }, props: { isFocused: true, bodyColumns: 58, placement: 'dock',
       scroll: { offset: 0, bodyRows: 38 }, view: {} } });

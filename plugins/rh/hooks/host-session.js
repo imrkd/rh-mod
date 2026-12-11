@@ -1,7 +1,4 @@
-import { compactCount, timeLeft } from './meter.js';
-
 const finite = (n) => Number.isFinite(n) && n >= 0;
-const rateLimitLabels = { five_hour: 'Session', seven_day: 'Week', spend_limit: 'Spend limit' };
 
 let session = '', usage = {}, generation = 0;
 export function resetHostSession() {
@@ -55,57 +52,4 @@ export async function readHostSession($) {
 
 export function hostSnapshot() {
   return { usage };
-}
-
-export function hostUsageItems(raw, now = Date.now()) {
-  const u = raw || {};
-  const items = [];
-  const c = u.context;
-  if (c && [c.tokens, c.window, c.percent].some(finite)) {
-    const tokens = finite(c.tokens) ? compactCount(c.tokens, true) : '';
-    const window = finite(c.window) ? compactCount(c.window, true) : '';
-    const detail =
-      tokens && window
-        ? tokens + ' / ' + window
-        : tokens
-          ? tokens + ' tokens'
-          : window
-            ? '— / ' + window
-            : '';
-    items.push({
-      kind: 'context',
-      label: 'Context',
-      ...(finite(c.percent) ? { percent: c.percent } : {}),
-      detail,
-    });
-  }
-  for (const r of Array.isArray(u.rateLimits) ? u.rateLimits : []) {
-    if (!r || typeof r.kind !== 'string' || !r.kind || !finite(r.percentUsed)) continue;
-    const resetAt = typeof r.resetsAt === 'string' ? Date.parse(r.resetsAt) : NaN;
-    if (Number.isFinite(resetAt) && resetAt <= now) continue;
-    const reset = Number.isFinite(resetAt) ? timeLeft(resetAt - now) : '';
-    const label =
-      rateLimitLabels[r.kind] ||
-      r.kind.replace(/_/g, ' ').replace(/^./, (ch) => ch.toUpperCase());
-    items.push({
-      kind: 'rateLimit',
-      label,
-      percent: r.percentUsed,
-      reset,
-    });
-  }
-  const cache = u.promptCache;
-  if (cache && typeof cache.isWarm === 'boolean') {
-    const remaining = finite(cache.expiresAt) ? cache.expiresAt - now : NaN;
-    const warm = cache.isWarm && (!Number.isFinite(remaining) || remaining > 0);
-    const expires = warm && Number.isFinite(remaining) ? timeLeft(remaining) : '';
-    const recache = !warm && finite(cache.recacheTokens) && cache.recacheTokens > 0
-      ? compactCount(cache.recacheTokens, true)
-      : '';
-    const detail = warm
-      ? 'warm' + (expires ? ' · expires in ' + expires : cache.ttl ? ' · ' + cache.ttl + ' TTL' : '')
-      : 'cold' + (recache ? ' · ' + recache + ' to recache' : '');
-    items.push({ kind: 'promptCache', label: 'Prompt cache', detail });
-  }
-  return items;
 }

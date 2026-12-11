@@ -2,7 +2,6 @@ import { deliverNativeTasks, nativeTasks, timerQueue } from './support/native-re
 import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runCommand } from '../plugins/rh/hooks/commands.js';
 import { watch } from '../plugins/rh/hooks/pane-data.js';
 import { agentsView } from '../plugins/rh/hooks/screen-agents.js';
 import { service } from '../plugins/rh/hooks/tools.js';
@@ -21,36 +20,6 @@ function fixtureHost(call, session = 'owner') {
     ui: { invalidate() {} },
   };
 }
-
-test('agents and usage reply with the same model names in plain text and Markdown', async () => {
-  const cases = [
-    ['Codex', 'gpt-6.2-sol', 'GPT-6.2-Sol'],
-    ['agy', 'gemini-4-neon', 'Gemini 4 Neon'],
-    ['OpenCode', 'zai/glm-5.3', 'GLM 5.3'],
-    ['OpenCode', 'relay/gpt-7-ember', 'Ember 7'],
-  ];
-  const agents = cases.map(([harness, model], i) => ({
-    id: 'w' + i, harness, model, brief: 'Review step ' + i, inSession: true, state: 'running',
-  }));
-  const $ = fixtureHost(action => {
-    if (action === 'list') return agents;
-    if (action === 'catalog') return {harnesses:[]};
-    if (action === 'usage') return {
-      runs:1, turns:4, reported:4, ledger:{harnesses:agents.map(({harness, model}) =>
-        ({harness, models:[{model, input:1, cached:0, output:2}]})), total:{input:4, cached:0, output:8}},
-    };
-    throw Error('Unexpected action ' + action);
-  });
-  $.ui.open = async () => ({isPlaced:false});
-  $.session.surfaces = async () => [];
-  for (const kind of ['composer', 'bridge']) {
-    for (const args of ['agents', 'usage']) {
-      const {text, isTextDisplayOnly} = await runCommand($, {args, origin:{kind}});
-      assert.equal(isTextDisplayOnly, true);
-      for (const [, , name] of cases) assert.ok(text.includes(name), args + ' (' + kind + '): ' + text);
-    }
-  }
-});
 
 test('completion reports and toasts name the Agents tab model', async t => {
   const project = await gatewayProject(t);
@@ -128,50 +97,5 @@ test('stop_agent distinguishes project edits from worktree edits before and afte
       assert.equal(await project.read('partial.txt'), 'Work so far\n');
       await project.call('status', {agentId:held.id, session, waitMs:8000});
     }
-  }
-});
-
-test('/rh ask routes explicit models, rejects unknown bare targets, and preserves multiline formatting', async () => {
-  const starts = [];
-  const $ = fixtureHost(async (action, body) => {
-    if (action === 'catalog') return {
-      harnesses:[{name:'Codex'}, {name:'OpenCode'}, {name:'agy'}, {name:'Work Claude', adapter:'Claude', profileId:'work'}],
-      models:[{adapter:'OpenCode', model:'relay/custom'}, {adapter:'Codex', model:'o3'}],
-    };
-    if (action === 'start') {
-      starts.push(body);
-      return [{id:'agent-1', harness:body.route.harness, state:'done', brief:body.message}];
-    }
-    return [];
-  });
-  const command = args => runCommand($, {args});
-  for (const unknown of ['fake/model', 'typo', 'gpt-6.2-slo', 'gemini-bogus', 'glm-8.8', 'claude-typo'])
-    assert.equal((await command(unknown + ' Review the plan.')).text,
-      'Unknown command "' + unknown + '". /rh help lists the commands.');
-  assert.equal(starts.length, 0);
-  for (const [input, adapter, model, profileId] of [
-    ['Sol', 'Codex', 'gpt-6.2-sol'],
-    ['glm 5.3', 'OpenCode', 'glm-5.3'],
-    ['Antigravity Neon ::', 'agy', 'gemini-4-neon'],
-    ['relay/custom', 'OpenCode', 'relay/custom'],
-    ['o3', 'Codex', 'o3'],
-    ['work-claude sonnet ::', 'Claude', 'sonnet', 'work'],
-    ['some-provider/unlisted', 'OpenCode', 'some-provider/unlisted'],
-  ]) {
-    assert.match((await command('ask ' + input + ' Review the plan.')).text, / · agent-1 · ✓ Done$/);
-    const step = starts.at(-1).route;
-    assert.deepEqual([step.adapter, step.model, step.profileId], [adapter, model, profileId]);
-  }
-  const codeBlock = 'Review this function:\n  if (ready) {\n    run();\n  }\n\n  return true;';
-  for (const [args, route, expectedMessage] of [
-    ['ask Sol ' + codeBlock + '\n  ', {adapter:'Codex', model:'gpt-6.2-sol', effort:''}, codeBlock],
-    ['ask Gemini 4 Neon\n  const x = 1;\n    const y = 2;\n', {adapter:'agy', model:'gemini-4-neon', effort:''}, '  const x = 1;\n    const y = 2;'],
-    ['ask work-claude sonnet :: on high ' + codeBlock, {adapter:'Claude', model:'sonnet', effort:'high', profileId:'work'}, codeBlock],
-    ['ask astra on high\n  first line\n    nested :: value\n', {adapter:'Codex', model:'gpt-6.2-astra', effort:'high'}, '  first line\n    nested :: value'],
-  ]) {
-    assert.match((await command(args)).text, / · agent-1 · ✓ Done$/);
-    const sent = starts.at(-1);
-    for (const [key, value] of Object.entries(route)) assert.equal(sent.route[key], value, args + ' route.' + key);
-    assert.equal(sent.message, expectedMessage, args);
   }
 });

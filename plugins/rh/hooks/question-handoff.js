@@ -1,6 +1,6 @@
 export const questionGuidance = 'Answer from the assignment if it settles the question. Otherwise use AskUserQuestion, name the agent, and keep its options and descriptions. Do not decide for the person. Pass the answer back with answer_agent.';
 
-export const secretQuestionGuidance = 'This agent is waiting on a secret question that the person must answer in the rh-mod Agents pane (/rh agents). Do not ask the person for the secret in chat and do not call answer_agent.';
+export const secretQuestionGuidance = 'This agent is waiting on a secret question that the person must answer in the /rh Agents pane. Do not ask the person for the secret in chat and do not call answer_agent.';
 
 export function isSecretQuestion(question) {
   const items = Array.isArray(question) ? question : question?.questions;

@@ -5,7 +5,6 @@ import { deliverNativeTasks, nativeTasks, timerQueue } from './support/native-re
 import { forgetReturns, returnFindings, watchReturn } from '../plugins/rh/hooks/work-returns.js';
 import {
   askPermission,
-  managePermissions,
   permissionDialogOpen,
   permissionPrompt,
   reviewAgentPermission,
@@ -79,9 +78,6 @@ test('permission controls use the owner dialog and preserve a dismissed request'
     await askPermission($,'owner','request',permission);
     assert.equal(calls.at(-1).body.decision,decision);
   }
-  choice = 'Revoke standing approval';
-  await managePermissions($, () => {}, 'Antigravity');
-  assert.equal(calls.at(-1).body.revoke,'standing');
 });
 
 test('a receipt wakes its own conversation once, including after a transient local read error', async () => {

@@ -205,22 +205,3 @@ test('quotaReadings reports an agy JSON error reply as signed out for auth error
   assert.deepEqual(failed.readings, []);
   assert.deepEqual(failed.samples, [{ harness: 'agy', source: 'usage-command', status: 'failed' }]);
 });
-
-test('usageSummary includes the window name for nested model allowances without a double dot', async () => {
-  const { usageSummary } = await import('../plugins/rh/hooks/usage-text.js');
-  const stats = {
-    turns: 1, reported: 1, input: 100, cached: 0, output: 50,
-    ledger: {
-      harnesses: [
-        { harness: 'agy', models: [{ model: 'gemini-4-neon', turns: 1, reported: 1, input: 100, cached: 0, output: 50 }] },
-      ],
-    },
-  };
-  const readings = [
-    { harness: 'agy', window: 'session', windowMinutes: 300, model: { name: 'Gemini 4 Neon' }, usedPercent: 10 },
-    { harness: 'agy', window: 'weekly', windowMinutes: 10080, model: { name: 'Gemini 4 Neon' }, usedPercent: 37 },
-  ];
-  const text = usageSummary(stats, {}, 'chat', { readings });
-  assert.equal(text.includes('· ·'), false, text);
-  assert.match(text, /Antigravity · Session \(Gemini 4 Neon\) 10% used · Week \(Gemini 4 Neon\) 37% used/);
-});

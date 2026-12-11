@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing';
 
-test('Harnesses opens by default, Agents is a command away, and no command opens an assignment form', async ($, on) => {
+test('Harnesses opens by default for /rh with or without arguments, and no command opens an assignment form', async ($, on) => {
   mock.store(on);
   on('session.root', () => ({value:'/test/project'}));
   on("session.surfaces", () => ({value:["terminal"]}));
@@ -48,12 +48,12 @@ test('Harnesses opens by default, Agents is a command away, and no command opens
   expect(first).toContain('Antigravity');
   expect(first).not.toContain('Assign work');
   expect(first).not.toContain('"label":"Loop"');
-  expect((await command('agents')).text).toBeUndefined();
+  await pane.press({ key: 'agents' });
   expect(await drawn()).toContain('No agents yet. Ask Claude to start an agent.');
-  // Claude assigns the work. The command that opened a form for it is gone.
-  expect((await command('assign')).text).toBe('Unknown command "assign". /rh help lists the commands.');
+  // Any arguments passed to /rh behave identically to bare /rh and open Harnesses.
+  expect((await command('assign')).text).toBeUndefined();
   expect(await drawn()).not.toContain('Start assignment');
-  expect(await drawn()).toContain('No agents yet.');
+  expect(await drawn()).toContain('Antigravity');
   await command('');
   expect(opens.at(-1).focus).toBe(true);
   expect(await drawn()).toContain('Antigravity');
@@ -81,12 +81,10 @@ test('a host without a pane shows the available agent and can explain a missing 
   });
   const command = (args) => $.command.run({ command: 'rh', args });
   const first = (await command('')).text;
-  expect(first).toBe('No active agents in this chat. Start one with /rh ask <target> <task>.');
+  expect(first).toBe('No active agents in this chat. Ask Claude to start one.');
+  expect((await command('help')).text).toBe('No active agents in this chat. Ask Claude to start one.');
   nodeMissing = true;
   expect((await command('')).text).toContain('Node.js 22.13');
-  const count = calls.length;
-  expect((await command('help')).text).toContain('/rh help');
-  expect(calls.length).toBe(count);
 });
 
 test('the Agents tab and the conversation describe the same work', async ($, on) => {
@@ -131,9 +129,8 @@ test('the Agents tab and the conversation describe the same work', async ($, on)
   expect(listed.opened).toBe(false);
   expect(listed.summary).toContain('Finished (1)');
   expect(listed.summary).toContain('✓ Review the export contract. · Codex · Astra 6.2');
-  expect((await command('agents')).text).toBe(listed.summary);
   placed = true;
-  await command('agents');
+  await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' });
   const pane = await $.ui.mount({
     plugin: 'rh',
     component: 'Pane',
@@ -173,6 +170,7 @@ test('a follow-up stays on its agent', async ($, on) => {
       output = {
         harnesses: ['Codex', 'OpenCode', 'agy'].map(name => ({ name, found: true })),
       };
+    if (op === 'list-models') output = { models: [{ harness: 'Codex', model: 'gpt-6.2-sol' }] };
     if (op === 'list') output = agents;
     if (op === 'active-loop') output = [];
     if (op === 'activity') output = { agent: agents.find((j) => j.id === input.agentId), events: [], turns: [], total: 0 };
@@ -226,7 +224,7 @@ test('a follow-up stays on its agent', async ($, on) => {
       view: {},
     },
   });
-  await $.command.run({ command:'rh', args:'ask codex gpt-6.2-sol :: Review the API' });
+  await $.tool.call({ tool:'mcp__rh__launch_unlisted_agent', harness:'Codex', model:'gpt-6.2-sol', description:'Review the API', prompt:'Review the API' });
   await pane.press({ key: 'agents' });
   await pane.press({ key: 'agent-abc1' });
   await pane.input({ key: 'follow-up', text: 'Show the caller' });
@@ -288,7 +286,7 @@ test('Claude can message an agent without opening the pane', async ($, on) => {
   expect(JSON.parse(unfiltered.result)).toEqual({agents:[]});
 });
 
-test('model, effort and route survive typed assignments, and Claude can open the agent', async ($, on) => {
+test('Claude discovers models via list_models and can open an agent in the pane', async ($, on) => {
   mock.store(on);
   mock.clock(on);
   on('session.root', () => ({value:'/test/project'}));
@@ -334,14 +332,6 @@ test('model, effort and route survive typed assignments, and Claude can open the
     if (op === 'status') value = agents.find((j) => j.id === input.agentId);
     return { value: { stdout: JSON.stringify(value), stderr: '', exitCode: 0 } };
   });
-  await $.command.run({ command: 'rh', args: 'ask astra on high Review it' });
-  expect(launched.route).toMatchObject({
-    adapter: 'Codex',
-    model: 'gpt-6.2-astra',
-    effort: 'high',
-  });
-  await $.command.run({ command: 'rh', args: 'ask neon on high Check the spec' });
-  expect(launched.route).toMatchObject({ adapter: 'agy', model: 'gemini-4-neon', effort: 'high' });
   const discovered = await $.tool.call({tool:'mcp__rh__list_models', query:'neon'});
   expect(JSON.parse(discovered.result).models[0]).toMatchObject({harness:'agy',model:'gemini-4-neon',efforts:['high']});
   await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' });
@@ -392,7 +382,7 @@ test('an open Agents tab discovers an agent from another session', async ($, on)
     if (!(op in values)) throw Error('Unexpected agent operation: ' + op);
     return {value:{exitCode:0,stdin:'',stdout:JSON.stringify(values[op]),stderr:''}};
   });
-  await $.command.run({ command:'rh', args:'agents' });
+  await $.tool.call({ tool:'mcp__rh__open_view', view:'agents' });
   const pane = await $.ui.mount({plugin:'rh',component:'Pane',requestId:'rh-agents',surface:'terminal',
     viewport:{columns:140,rows:50},props:{title:'rh-mod',isFocused:true,bodyColumns:58,placement:'dock',scroll:{offset:0,bodyRows:42},view:{}}});
   const drawn = async () => JSON.stringify(await pane.drawn());
@@ -495,26 +485,8 @@ test('pane opening follows attached drawing surfaces, requests the pane first, a
   const run = (args: string, origin?: { kind: 'bridge' | 'composer' | 'sdk' }) =>
     $.command.run({ command: 'rh', args, ...(origin ? { origin } : {}) } as any);
 
-  // Rule 1 + 2 + 3: Desktop + bridge requests pane BEFORE fetching contents AND returns display-only text (no table);
-  // /rh settings over bridge is a single line pointing to the host.
-  for (const [args, snippet] of [['agents', 'Review export API'], ['settings', 'Open Settings on the host Claude Code']] as const) {
-    events.length = 0;
-    const result = await run(args, { kind: 'bridge' });
-    expect(events[0]).toBe('ui.open');
-    expect(opens.at(-1).focus).toBe(true);
-    expect(result.isTextDisplayOnly).toBe(true);
-    expect(result.text).toContain(snippet);
-    expect(result.text).not.toContain('| ---');
-  }
-  // /rh agents <handle>: opens pane before loading activity/turns, and returns text for bridge.
-  events.length = 0;
-  const detail = await run('agents a34f', { kind: 'bridge' });
-  expect(events.indexOf('ui.open')).toBeLessThan(events.indexOf('gateway:activity'));
-  expect(detail.isTextDisplayOnly).toBe(true);
-  expect(detail.text).toContain('Drafted.');
-
-  // Bare /rh on Desktop + bridge: requests pane first, reads active work via chat-summary (no finished agents, no allowances),
-  // and still offers the chooser and returns display-only text even though the host placed the pane.
+  // Bare /rh (and /rh with any argument) on Desktop + bridge: requests pane first, reads active work via chat-summary
+  // (no finished agents, no allowances), and still offers the chooser and returns display-only text even though the host placed the pane.
   events.length = 0;
   asks.length = 0;
   askAnswer = '2.4';
@@ -527,19 +499,19 @@ test('pane opening follows attached drawing surfaces, requests the pane first, a
   expect(desktopHome.text).toContain('Answered Update the changelog: 2.4');
   expect(desktopHome.text).not.toContain('Review export API'); // finished agents are not repeated in /rh
   expect(desktopHome.text).toContain('**Run test suite** · GPT-6.2-Sol · Running npm test');
-  expect(desktopHome.text).toContain('ago · `/rh stop c33f`');
+  expect(desktopHome.text).not.toContain('/rh stop');
 
   // VS Code + bridge also honours the pane request and still offers the chooser and text.
   surfaces = ['vscode'];
   const vscodeBefore = opens.length;
   asks.length = 0;
-  const vscodeHome = await run('', { kind: 'bridge' });
+  const vscodeHome = await run('agents', { kind: 'bridge' });
   expect(vscodeHome.isTextDisplayOnly).toBe(true);
   expect(opens.length).toBe(vscodeBefore + 1);
   expect(asks.at(-1)).toBe('Codex · Update the changelog — Under 2.4 or 3.0?');
 
   // Over the bridge on terminal-only host: leaves terminal untouched,
-  // resurfaces waiting question via $.ui.ask, shows one-line running agents, never repeats finished agents, and /rh settings is one line.
+  // resurfaces waiting question via $.ui.ask, shows one-line running agents, never repeats finished agents.
   surfaces = ['terminal'];
   const beforeOpens = opens.length;
   asks.length = 0;
@@ -553,15 +525,14 @@ test('pane opening follows attached drawing surfaces, requests the pane first, a
   expect(bridgedQuestion.text).toContain('**Run test suite** · GPT-6.2-Sol · Running npm test');
   expect(bridgedQuestion.text).not.toContain('Review export API');
 
-  // Waiting permission resurfaced via $.ui.ask; dismissed leaves pending with /rh permissions <id> allow-once|deny fallback.
+  // Waiting permission resurfaced via $.ui.ask; dismissed leaves pending with chat review guidance.
   summaryAgents = [waitingPerm, runningAgent];
   summaryPermissions = [{ id: 'perm-1234abcd', requestId: 'r-perm', agentId: waitingPerm.id, agent: 'Codex', adapter: 'Codex', project: '/test/project', description: 'npm publish' }];
   asks.length = 0;
   askAnswer = undefined;
   const dismissedPerm = await run('', { kind: 'bridge' });
   expect(asks.at(-1)).toBe('Codex wants to run `npm publish` in `/test/project`');
-  expect(dismissedPerm.text).toContain('/rh permissions perm-123 allow-once');
-  expect(dismissedPerm.text).toContain('/rh permissions perm-123 deny');
+  expect(dismissedPerm.text).toContain('Ask Claude to review this permission request.');
 
   // Newer free-text or multipart question is skipped for the chooser so the waiting permission is still offered,
   // while the unchoosable question stays listed in the text reply with how to answer it.
@@ -582,32 +553,11 @@ test('pane opening follows attached drawing surfaces, requests the pane first, a
   expect(skippedFreeText.text).toContain('Which port?');
   expect(skippedFreeText.text).toContain('Reply in chat to answer.');
 
-  // Direct text fallback: /rh permissions <request-id> allow-once|deny applies without buttons.
-  gatewayWrites.length = 0;
-  const directAllow = await run('permissions perm-1234 allow-once', { kind: 'bridge' });
-  expect(directAllow.isTextDisplayOnly).toBe(true);
-  expect(directAllow.text).toContain('Allow once');
-  expect(gatewayWrites.at(-1)).toEqual({ op: 'permission-answer', body: { session: 'surface-chat', id: 'perm-1234abcd', requestId: 'r-perm', decision: 'allow' } });
-
-  // /rh settings over bridge is a single line pointing to the host.
-  const bridgedSettings = await run('settings', { kind: 'bridge' });
-  expect(bridgedSettings.text.split('\n').length).toBe(1);
-  expect(bridgedSettings.text).toContain('host Claude Code');
-
-  // Remote /rh prints a short stop handle from active agents; /rh stop accepts it even when a finished agent shares the prefix.
-  const runningSamePrefix = { ...runningAgent, id: 'a34f2222', brief: 'Current task', turnId: 7 };
-  summaryAgents = [agent, runningSamePrefix];
-  summaryPermissions = [];
-  const prefixSummary = await run('', { kind: 'bridge' });
-  expect(prefixSummary.text).toContain('`/rh stop a34f`');
-  const stopReply = await run('stop a34f', { kind: 'bridge' });
-  expect(stopReply.text).toContain('Stopping Current task');
-
   // Idle: exact one-line message when no active agents exist (even if finished agents exist).
   summaryAgents = [agent];
   summaryPermissions = [];
   const idle = await run('', { kind: 'bridge' });
-  expect(idle.text).toBe('No active agents in this chat. Start one with `/rh ask <target> <task>`.');
+  expect(idle.text).toBe('No active agents in this chat. Ask Claude to start one.');
 
   // Rule 3: Local composer on terminal opens pane before fetch and returns {} when placed;
   // unattributed (sdk) opens pane AND returns text.
@@ -621,7 +571,7 @@ test('pane opening follows attached drawing surfaces, requests the pane first, a
   const sdkResult = await run('', { kind: 'sdk' });
   expect(events[0]).toBe('ui.open');
   expect(sdkResult.isTextDisplayOnly).toBe(true);
-  expect(sdkResult.text).toBe('No active agents in this chat. Start one with /rh ask <target> <task>.');
+  expect(sdkResult.text).toBe('No active agents in this chat. Ask Claude to start one.');
 
   // Rule 1 + 4: open_view requests the pane before fetching, keeps pending placement and preserves reason on failure,
   // and late attach (drawPane) resumes loading the pending screen.
@@ -713,16 +663,16 @@ test('desktop-hosted session with an empty roster requests the pane, stays silen
   expect(logs.filter(l => l.text.includes('No active agents'))).toEqual([]);
   await clock.advance(3000);
   for (let i = 0; i < 20 && !logs.some(l => l.text.includes('No active agents')); i++) await Promise.resolve();
-  expect(logs.some(l => l.to === 'transcript' && l.text === 'No active agents in this chat. Start one with /rh ask <target> <task>.')).toBe(true);
+  expect(logs.some(l => l.to === 'transcript' && l.text === 'No active agents in this chat. Ask Claude to start one.')).toBe(true);
 
   // Headless SDK (-p) and bridged commands on an empty roster still return text (and bridge still requests the pane).
   const beforeOpens = opens.length;
   const sdkReply = await run('', { kind: 'sdk' });
-  expect(sdkReply.text).toBe('No active agents in this chat. Start one with /rh ask <target> <task>.');
+  expect(sdkReply.text).toBe('No active agents in this chat. Ask Claude to start one.');
   const bridgeReply = await run('', { kind: 'bridge' });
   expect(opens.length).toBe(beforeOpens + 2);
   expect(bridgeReply.isTextDisplayOnly).toBe(true);
-  expect(bridgeReply.text).toBe('No active agents in this chat. Start one with `/rh ask <target> <task>`.');
+  expect(bridgeReply.text).toBe('No active agents in this chat. Ask Claude to start one.');
 });
 
 test('after session.end with reason clear and classic.SessionStart, allowance measuring and agent-type refresh resume for the new session', async ($, on) => {

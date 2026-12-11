@@ -3,7 +3,6 @@ import { renderText, plainElements } from './test-render-text.js';
 import { agentsView, agentsPane, agentsSummary, NO_AGENTS } from './hooks/screen-agents.js';
 import { agentView, agentPane, agentFields, REPLY_LINES } from './hooks/screen-agent.js';
 import { wrapLines } from './hooks/meter.js';
-import { commandHelp } from './hooks/command-menu.js';
 import { toolDefinitions } from './hooks/tool-definitions.js';
 
 const now = Date.UTC(2026, 11, 5, 14, 2, 0);
@@ -68,7 +67,7 @@ test('waiting is a state inside Active and its full request and action survive n
   expect(desktopText).not.toMatch(/" {3,}/);
   expect(desktopText).toContain('Answer ›');
   expect(desktopText).toContain('Review ›');
-  expect(desktopText).toContain('/rh usage for models');
+  expect(desktopText).toContain('This chat · ≥35.9k tok · 5 turns');
   expect(desktopText).not.toContain('20.5k tok');
   const fullDesktop = JSON.stringify(agentsPane(ui, view, nothing, {width: 120, surface: 'desktop', placement: 'full', viewport: {columns: 120, rows: 48}}));
   expect(fullDesktop).toContain('20.5k tok');
@@ -111,7 +110,6 @@ test('the waiting question keeps its line breaks and is not shortened in Agents 
     expect(drawn.some(line => line.startsWith(last) && line.endsWith('Answer ›'))).toBe(true);
   }
   expect(agentsSummary(view)).toContain(asks + ' · a1bc');
-  expect(agentsSummary(view,{markdown:true})).toContain(asks);
 });
 
 // One agent in a given state, as the gateway sends it with its latest turn.
@@ -319,7 +317,7 @@ async function chat($, on, placed = true) {
 
 test('Agents is one of the two tabs, and an answer typed there reaches the agent through the gateway', async ($, on) => {
   const { mount, last, calls, asked } = await chat($, on);
-  expect((await $.command.run({ command: 'rh', args: 'agents' })).text).toBeUndefined();
+  await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' });
   const pane = await mount();
   const read = async () => renderText(await pane.drawn(), 58).map(line => line.replace(/^ /, ''));
   let text = await read();
@@ -393,18 +391,6 @@ test('Claude opens Agents or one agent, and the screens that left the pane are n
   expect(definition('activity')[2].show.enum).not.toContain('map');
   expect(definition('open_view')[2].view.enum).toContain('agents');
 
-  // The commands that opened removed screens are gone from help and open nothing.
-  const help = commandHelp();
-  expect(help).toContain('/rh agents [<handle>] · ');
-  for (const removed of ['assign', 'activity', 'map', 'loop']) {
-    expect(help).not.toContain('/rh ' + removed + ' ');
-    const before = opens.length, started = calls.length;
-    const said = (await $.command.run({ command: 'rh', args: removed })).text;
-    expect(said).toBe('Unknown command ' + JSON.stringify(removed) + '. /rh help lists the commands.');
-    expect(opens.length).toBe(before);
-    expect(calls.slice(started).map(call => call.op).filter(op => op !== 'catalog')).toEqual([]);
-    expect(await pane.find({ key: 'back-to-agents' })).toBeDefined();
-  }
   const tree = await drawn();
   for (const gone of ['Assign work', 'Start assignment', 'Show activity log', 'Add a harness setup', 'Agent details', 'Use agent settings', 'Add reply to Claude draft'])
     expect(tree).not.toContain(gone);
@@ -413,14 +399,12 @@ test('Claude opens Agents or one agent, and the screens that left the pane are n
 
 test('a host that draws no pane gets the Agents list as text', async ($, on) => {
   const { calls } = await chat($, on, false);
-  const said = (await $.command.run({ command: 'rh', args: 'agents' })).text;
-  expect(said).toContain('Active (');
-  expect(said).toContain('▲ Update the changelog · Codex · GPT-6.2-Sol · Asks: Should the changelog entry go under 2.4 or 3.0?');
-  expect(said).toContain('✓ Draft the release note · Codex · GPT-6.2-Sol · Done · 2 edited files');
-  expect(said).not.toMatch(/worktree|not landed/i);
   const view = JSON.parse((await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' })).result);
   expect(view).toMatchObject({ map: 'Agents', opened: false });
-  expect(view.summary).toContain('▲ Update the changelog');
+  expect(view.summary).toContain('Active (');
+  expect(view.summary).toContain('▲ Update the changelog · Codex · GPT-6.2-Sol · Asks: Should the changelog entry go under 2.4 or 3.0?');
+  expect(view.summary).toContain('✓ Draft the release note · Codex · GPT-6.2-Sol · Done · 2 edited files');
+  expect(view.summary).not.toMatch(/worktree|not landed/i);
   expect(calls.some(call => call.op === 'list')).toBe(true);
 });
 
@@ -535,7 +519,7 @@ test('secret questions submit via answer-secret, never touch answer-agent, and s
   expect(refused.result).toMatch(/secret.*pane/i);
 
   // Open the Agents pane and click Answer ›.
-  await $.command.run({ command: 'rh', args: 'agents' });
+  await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' });
   const pane = await $.ui.mount({
     plugin: 'rh',
     component: 'Pane',
@@ -644,7 +628,7 @@ test('multiple-choice questions show their options with Select, hide free-text w
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
 
-  await $.command.run({ command: 'rh', args: 'agents' });
+  await $.tool.call({ tool: 'mcp__rh__open_view', view: 'agents' });
   const pane = await $.ui.mount({
     plugin: 'rh',
     component: 'Pane',

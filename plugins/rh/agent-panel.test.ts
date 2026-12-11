@@ -22,7 +22,7 @@ async function startAgents($, on) {
     else value = op === 'completion' ? null : [];
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  await $.command.run({command:'rh', args:'agents'});
+  await $.tool.call({tool:'mcp__rh__open_view', view:'agents'});
   return agents;
 }
 

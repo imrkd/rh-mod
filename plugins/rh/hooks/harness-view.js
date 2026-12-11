@@ -1,6 +1,6 @@
 // What the Harnesses screen shows, worked out from the gateway's readings and samples.
 // Nothing here draws. The screen and the plain-text summary both read this view.
-import { bold, code, table } from './markdown.js';
+import { bold, table } from './markdown.js';
 import { harnessDisplayName } from '../models.js';
 import { signedOutNote } from '../signed-out.js';
 import { timeLeft } from './meter.js';
@@ -232,7 +232,7 @@ export function harnessesSummary(view, agents = [], { markdown = false } = {}) {
     return [
       bold('Harnesses'), '',
       table(['Harness', 'Allowance', 'Reading', 'Resets in'], rows),
-      ...(work ? ['', bold('Agents') + ' · ' + work + ' ' + code('/rh agents') + ' lists them.'] : []),
+      ...(work ? ['', bold('Agents') + ' · ' + work] : []),
     ].join('\n');
   }
   const lines = ['Harnesses', '', ...items.flatMap(({ name, windows, notes }) => [
@@ -242,7 +242,7 @@ export function harnessesSummary(view, agents = [], { markdown = false } = {}) {
     ...notes,
     '',
   ])];
-  if (work) lines.push('Agents', work + ' /rh agents lists them.');
+  if (work) lines.push('Agents', work);
   while (lines.at(-1) === '') lines.pop();
   return lines.join('\n');
 }

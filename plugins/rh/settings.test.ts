@@ -33,17 +33,14 @@ test('Settings manages named agents and only revokes the selected standing permi
     }
     return {value:{exitCode:0,stdout:JSON.stringify(value ?? []),stderr:''}};
   });
-  const command = args => $.command.run({command:'rh',args});
+  const openSettings = () => $.tool.call({tool:'mcp__rh__open_view', view:'settings'});
   const create = async name => JSON.parse((await $.tool.call({tool:'mcp__rh__create_named_agent',name,
     harness:model.harness,model:model.model,effort:'high'})).result);
-  expect((await create('Stop')).error).toContain('/rh command');
   expect((await create('Sol')).error).toContain('model type');
   expect((await create('Reviewer')).agent_type).toBe('rh:reviewer');
   expect(route).toBeUndefined();
-  expect((await command('ask reviewer Read the API')).text).toContain('GPT-6.2-Sol');
-  expect(route).toEqual({harness:'Codex',model:'gpt-6.2-sol',adapter:'Codex',exactModel:true,effort:'high'});
 
-  await command('settings');
+  await openSettings();
   const pane = await $.ui.mount({plugin:'rh', component:'Pane', requestId:'rh-agents', surface:'terminal',
     viewport:{columns:120,rows:48}, props:{title:'rh-mod',isFocused:true,bodyColumns:58,placement:'dock',scroll:{offset:0,bodyRows:38},view:{}}});
   const text = async () => renderText(await pane.drawn(), 58).join('\n');
@@ -73,14 +70,13 @@ test('Settings manages named agents and only revokes the selected standing permi
   expect(await pane.find({key:'revoke-two'})).toBeDefined();
 
   online = false;
-  await command('settings');
+  await openSettings();
   expect(await text()).toContain('Unavailable');
-  expect((await command('ask docs-writer Read the guide')).text).toContain('unavailable');
   await pane.unmount();
   placed = false;
-  const settings = await command('settings');
-  expect(settings.isTextDisplayOnly).toBe(true);
-  expect(settings.text).toContain('docs-writer · Codex · GPT-6.2-Sol · default effort · Unavailable');
+  const settings = JSON.parse((await openSettings()).result);
+  expect(settings).toMatchObject({map:'Settings', opened:false});
+  expect(settings.summary).toContain('Manage named agents');
 });
 
 test('Settings uses OpenCode model variants for effort choices, refuses unsupported efforts, and flags saved ones to fix', async ($, on) => {
@@ -117,12 +113,7 @@ test('Settings uses OpenCode model variants for effort choices, refuses unsuppor
   })).result);
   expect(badStep.error).toContain('does not offer effort choices');
 
-  // Launching the broken saved named agent explains that its effort needs fixing in Settings.
-  const launchErr = (await $.command.run({command:'rh', args:'ask test Review this'})).text;
-  expect(launchErr).toContain('xhigh');
-  expect(launchErr).toContain('Settings');
-
-  await $.command.run({command:'rh', args:'settings'});
+  await $.tool.call({tool:'mcp__rh__open_view', view:'settings'});
   const pane = await $.ui.mount({plugin:'rh', component:'Pane', requestId:'rh-agents', surface:'desktop',
     viewport:{columns:100, rows:44}, props:{title:'rh-mod', isFocused:true, bodyColumns:58, placement:'dock', scroll:{offset:0, bodyRows:38}, view:{}}});
   const drawnText = async () => renderText(await pane.drawn(), 58).join(' ').replace(/\s+/g, ' ');

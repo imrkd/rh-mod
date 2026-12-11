@@ -1,5 +1,4 @@
 import { toolDefinitions, toolTitles } from './tool-definitions.js';
-import { settingsDescription } from './command-menu.js';
 import { withSessionAllowances } from './agent-types.js';
 import { agentsInRun, runReading, compact, toolAgentReference } from './run-reading.js';
 import { gateway } from './gateway.js';
@@ -66,7 +65,7 @@ export async function service($, name, e, next) {
       if (opened.isPlaced) await loadSettings($);
       return { map: 'Settings', opened: opened.isPlaced,
         ...(!opened.isPlaced && opened.reason ? { reason: opened.reason } : {}),
-        summary: settingsDescription + '.' };
+        summary: 'Manage named agents and standing permissions, or clear project history.' };
     }
   }
   if (name === 'activity') {

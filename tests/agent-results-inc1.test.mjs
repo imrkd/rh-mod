@@ -7,7 +7,6 @@ import { gatewayProject } from './support/gateway-project.mjs';
 import { outcomeText } from '../plugins/rh/agent-status.js';
 import { finishedLine } from '../plugins/rh/hooks/agent-outcome.js';
 import { drawAgentRow } from '../plugins/rh/hooks/agent-row.js';
-import { runCommand } from '../plugins/rh/hooks/commands.js';
 import { runReading } from '../plugins/rh/hooks/run-reading.js';
 import { agentPane, agentView } from '../plugins/rh/hooks/screen-agent.js';
 import { agentsPane, agentsSummary, agentsView } from '../plugins/rh/hooks/screen-agents.js';
@@ -246,32 +245,11 @@ test('direct and isolated agents render identically across every human-facing su
   assert.equal(screenDirect, screenIso);
   assert.doesNotMatch(screenIso, FORBIDDEN_HUMAN);
 
-  // 4. runReading, toast outcomeText, and /rh agents <handle> command text.
+  // 4. runReading and toast outcomeText.
   assert.equal(runReading([direct]), runReading([isolated]));
   assert.doesNotMatch(runReading([isolated]), FORBIDDEN_HUMAN);
   assert.equal(outcomeText(direct.state), '✓ Done');
   assert.equal(outcomeText(isolated.state), '✓ Done');
-
-  const cmdHost = (agent) => ({
-    plugin: { root: '/plugin' },
-    store: { get: async () => ({ value: [] }) },
-    clock: { after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
-    session: { id: async () => 's', root: async () => '/p', surfaces: async () => [] },
-    ui: { open: async () => ({ isPlaced: false }), invalidate() {}, log() {}, toast() {} },
-    process: {
-      run: async (argv) => {
-        const op = argv.at(-1);
-        const value = op === 'list' ? [agent] : op === 'status' ? agent : [];
-        return { exitCode: 0, stdout: JSON.stringify(value), stderr: '' };
-      },
-    },
-  });
-  const detailDirect = (await runCommand(cmdHost(direct), { args: 'agents aaaa' })).text.replace(/aaaa/g, 'ID');
-  const detailIso = (await runCommand(cmdHost(isolated), { args: 'agents bbbb' })).text.replace(/bbbb/g, 'ID');
-  assert.equal(detailDirect, detailIso);
-  assert.match(detailIso, /✓ Done/);
-  assert.match(detailIso, /2 edited files/);
-  assert.doesNotMatch(detailIso, FORBIDDEN_HUMAN);
 
   // 5. Settings & Clear project history screens carry zero worktree/branch/unapplied-edit warnings.
   S.namedAgents = { rows: [], models: [], version: 1 };

@@ -9,7 +9,6 @@ import { agentPhase, phaseGlyph, phaseLabel, finishedLine, ago } from './agent-o
 import { agentHandles, byAttention, waiting } from './agent-handles.js';
 import { tokenTotal, turnsText } from './usage-format.js';
 import { S } from './state.js';
-import { bold, code } from './markdown.js';
 import { navigate, openAgent, toggleEarlierAgents } from './pane-navigation.js';
 
 export const NO_AGENTS = 'No agents yet. Ask Claude to start an agent.';
@@ -54,8 +53,7 @@ const chatTotal = (usage, width = Infinity) => {
   if (!usage?.turns) return '';
   const base = 'This chat · ' + tokenTotal(usage, '? tok');
   const turns = base + ' · ' + turnsText(usage.turns);
-  const detailed = turns + ' · /rh usage for models';
-  return [detailed, turns, base].find(line => cells(line) <= width) || base;
+  return [turns, base].find(line => cells(line) <= width) || base;
 };
 const sentence = item => item.block || item.activity ||
   [item.outcome.lead, item.outcome.reason, item.outcome.tail].join('');
@@ -170,33 +168,19 @@ export function agentsPane(ui, view, actions, {width:paneWidth = 58, surface = '
   return Box({flexDirection:'column', gap:1, paddingX:MARGIN, children});
 }
 
-export function agentsSummary(view, {markdown = false} = {}) {
+export function agentsSummary(view) {
   const parts = [];
-  const waiting = view.active.filter(item => item.phase === 'answer' || item.phase === 'permission');
-  const running = view.active.filter(item => item.phase === 'running');
   const formatRow = item => {
-    const detail = item.secret ? 'Waiting for a secret answer (open /rh agents to answer in the pane)' : sentence(item);
-    if (!markdown)
-      return [item.glyph + ' ' + item.title, item.route, detail, item.time, item.handle].filter(Boolean).join(' · ');
-    const head = '- ' + [item.glyph + ' ' + bold(item.title), code(item.handle), item.route, item.time].filter(Boolean).join(' · ');
-    return detail ? head + '\n  ' + detail : head;
+    const detail = item.secret ? 'Waiting for a secret answer (open the /rh Agents pane to answer)' : sentence(item);
+    return [item.glyph + ' ' + item.title, item.route, detail, item.time, item.handle].filter(Boolean).join(' · ');
   };
-  if (markdown) {
-    for (const [name, rows] of [['Waiting', waiting], ['Running', running], ['Finished', view.finished]]) {
-      if (!rows.length) continue;
-      parts.push(bold(name + ' (' + rows.length + ')') + '\n' + rows.map(formatRow).join('\n'));
-    }
-  } else {
-    for (const [name, rows] of [['Active', view.active], ['Finished', view.finished]]) {
-      if (!rows.length) continue;
-      parts.push(name + ' (' + rows.length + ')\n' + rows.map(formatRow).join('\n'));
-    }
+  for (const [name, rows] of [['Active', view.active], ['Finished', view.finished]]) {
+    if (!rows.length) continue;
+    parts.push(name + ' (' + rows.length + ')\n' + rows.map(formatRow).join('\n'));
   }
   if (!parts.length) parts.push(NO_AGENTS);
   const total = chatTotal(view.usage);
   if (total) parts.push(total);
-  if (view.active.length) parts.push((markdown ? code('/rh stop <handle>') : '/rh stop <handle>') +
-    ' stops an agent. Use ' + (markdown ? code('/rh permissions') : '/rh permissions') + ' to review requests or reply in chat to answer.');
   return parts.join('\n\n');
 }
 

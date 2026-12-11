@@ -53,7 +53,7 @@ async function begin($, on) {
   on('session.info', () => ({ value: {} }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   const calls = agentsFixture(on);
-  await $.command.run({ command:'rh', args:'agents' });
+  await $.tool.call({ tool:'mcp__rh__open_view', view:'agents' });
   return calls;
 }
 

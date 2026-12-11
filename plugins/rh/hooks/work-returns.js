@@ -155,7 +155,7 @@ async function check($) {
         );
         if (receipt.agentId) {
           void openSecretAnswerPane($, session, receipt.agentId, receipt.question).catch(() =>
-            $.ui.toast('An agent needs a secret answer. Open /rh agents to answer in the pane.'),
+            $.ui.toast('An agent needs a secret answer. Open the /rh Agents pane to answer.'),
           );
         }
         return;

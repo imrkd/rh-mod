@@ -82,7 +82,6 @@ export async function check(base, working = false, scenario = 'single') {
   const port = join(base, 'model-port'), audit = join(base, 'model-events.jsonl');
   const resumeReturn = join(base, 'resume-native-return');
   const carrierGate = join(base, 'finish-carrier');
-  const carrierPrompt = 'Review the export API. fixture:steps fixture:until=' + carrierGate;
   const nextCarrierPrompt = 'Check the other caller. fixture:steps fixture:until=' + carrierGate;
   const answerGate = sharedWorktree ? join(base, 'resume-opencode-answer') : '';
   const caller = join(trial, 'reporting-api/caller.txt');
@@ -154,8 +153,7 @@ exit 7
       ...(scenario === 'send-message' ? { CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: '0' } : {}),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1', DISABLE_AUTOUPDATER: '1',
     };
-    const prompt = monitorBusy ? '/rh ask glm 5.3 Review the export API.' :
-      PROMPT + (working ? ' Meanwhile, read caller.txt yourself.' : '');
+    const prompt = PROMPT + (working ? ' Meanwhile, read caller.txt yourself.' : '');
     if (scenario === 'saved-claude') {
       const work = join(trial, 'home/work-claude');
       mkdirSync(work);
@@ -179,9 +177,9 @@ exit 7
     const openHost = (log, ...args) => openTerminal(which('claude'), ['--permission-mode', 'acceptEdits',
       '--allowedTools', allowed.join(','), '--debug-file', join(base, log), ...args],
     { cwd: join(trial, 'reporting-api'), env, cols: 150, rows: 46 });
-    // For the merged carrier scenario, seed two legacy completed agents (no native address)
-    // to verify pane follow-up and mcp__rh__message_agent follow-up beside /rh ask.
-    const seedSession = scenario === 'carrier' ? randomUUID() : undefined;
+    // Seed legacy completed agents (no native address) for the merged carrier scenario
+    // (pane follow-up + mcp__rh__message_agent follow-up) and for monitor-busy's pane follow-up.
+    const seedSession = scenario === 'carrier' || monitorBusy ? randomUUID() : undefined;
     let savedPaneAgent, savedMsgAgent;
     if (seedSession) {
       const seed = (summary) => {
@@ -194,8 +192,12 @@ exit 7
         assert.equal(agent.state, 'done');
         return agent;
       };
-      savedPaneAgent = seed('Pane legacy assignment');
-      savedMsgAgent = seed('Message legacy assignment');
+      if (monitorBusy) {
+        savedPaneAgent = seed('Start assignment');
+      } else {
+        savedPaneAgent = seed('Pane legacy assignment');
+        savedMsgAgent = seed('Message legacy assignment');
+      }
     }
     terminal = openHost('native.log', ...(seedSession ? ['--session-id', seedSession] : []));
     const dbFile = join(trial, 'home/.rh-mod/activity.sqlite');
@@ -283,6 +285,14 @@ exit 7
       await terminal.pump(90);
       terminal.write(`\x1b[<0;${target.x + 1};${target.y + 1}m`);
     };
+    const openAgentsTab = async () => {
+      await say('/rh');
+      await terminal.waitFor('Other harnesses');
+      await terminal.pump(400);
+      terminal.write('\x1b[C');
+      await terminal.pump(250);
+      terminal.write('\r');
+    };
     const fillPane = async (key, label, message) => {
       for (let attempt = 0; attempt < 5; attempt++) {
         // The pane can add the steps row just after the first frame.
@@ -327,15 +337,23 @@ exit 7
           .filter(name => name.endsWith('/subagents/agent-' + id + '.jsonl'))
           .map(name => readFileSync(join(profile, 'projects', name), 'utf8')).join('\n');
         const route = unlisted ? 'OpenCode · fixture/below-fold' : 'OpenCode · GLM 5.3';
-        const title = unlisted ? 'Review with the unlisted model' : 'Review the export API';
+        const title = unlisted ? 'Review with the unlisted model' : 'Pane legacy assignment';
         if (seedSession) assert.deepEqual(nativeAddresses(), []);
         if (unlisted) await say('Start the exact unlisted model.');
-        else await say('/rh ask glm 5.3 ' + carrierPrompt);
+        else {
+          await openAgentsTab();
+          await terminal.waitFor('Pane legacy assignment');
+          await terminal.pump(300);
+          await click('Pane legacy assignment');
+          await terminal.waitFor('Message GLM 5.3');
+          await fillPane('follow-up', 'Message GLM 5.3', nextCarrierPrompt);
+        }
         await terminal.waitFor(() => nativeAddresses().length === 1 && turns().at(-1)?.state === 'running',
           { label: 'a native address for the new gateway turn' });
         const [address] = nativeAddresses();
         const id = address.id;
         assert.equal(address.viaMonitor, 1);
+        if (seedSession) assert.equal(address.agent, savedPaneAgent.id);
         await captureAgentRow('carrier-running', route, /\d+s/, title);
         await terminal.waitFor(() => taskText(id).includes('Editing src/agents.ts') && taskText(id).includes('Running npm test -- export'),
           { label: 'real steps recorded on the live carrier transcript' });
@@ -367,6 +385,11 @@ exit 7
         assert.match(await terminal.text(), /Monitor event:.*finished/);
         await terminal.waitFor(() => new RegExp(`agent_completion agentId=${id} .*exitPath=completed`).test(logText()),
           { label: 'the native carrier is ready to resume' });
+        if (scenario === 'carrier') {
+          terminal.write('\x1b');
+          await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
+            { label: 'return focus from the Agent pane to the main composer' });
+        }
         const priorTurns = turns().length;
         await say('Send a native follow-up. Task ' + id + '.');
         await terminal.waitFor(() => turns().length === priorTurns + 1 && turns().at(-1).state === 'running' &&
@@ -382,45 +405,7 @@ exit 7
         assert.equal(received().filter(e => JSON.stringify(e.input).includes('<summary>Monitor event:')).length, 1);
         assert.match(JSON.stringify(received().at(-1).input), new RegExp(`<task-id>${id}<`));
         if (scenario === 'carrier') {
-          // 1) Initial-turn correction on a Monitor carrier addresses the running turn.
-          const prior = received().length, seenIds = new Set(nativeAddresses().map(a => a.id));
-          const fresh = () => nativeAddresses().find(a => !seenIds.has(a.id));
-          await say('/rh ask Sol Correct this export check. fixture:steps keep waiting');
-          await terminal.waitFor(() => fresh() && turns().at(-1)?.state === 'running' && taskText(fresh().id).includes('Running npm test -- export'),
-            { label: 'the first carrier turn has live steps and controls' });
-          assert.equal(fresh().viaMonitor, 1);
-          const turnCount = turns().length;
-          await say('Correct the native task. Task ' + fresh().id + '.');
-          await terminal.waitFor(() => turns().at(-1).state === 'done' && received().length >= prior + 1 && returnStates().every(s => s === 'submitted'),
-            { label: 'the correction completed the same turn and Monitor returned its result' });
-          assert.equal(turns().length, turnCount);
-          assert.equal(received().length, prior + 1);
-          assert.match(textOf(received().at(-1)), /Applied Focus on the error path/);
-          assert.match(JSON.stringify(received().at(-1).input), /<summary>Monitor event:/);
-
-          // 2) Pane follow-up on a legacy saved agent attaches a Monitor carrier.
-          rmSync(carrierGate, { force: true });
-          const beforePane = received().length;
-          await say('/rh agents');
-          await terminal.waitFor('Pane legacy assignment');
-          await terminal.pump(300);
-          await click('Pane legacy assignment');
-          await terminal.waitFor('Message GLM 5.3');
-          await fillPane('follow-up', 'Message GLM 5.3', nextCarrierPrompt);
-          await terminal.waitFor(() => nativeAddresses().some(a => a.agent === savedPaneAgent.id) && turns().at(-1)?.state === 'running',
-            { label: 'pane follow-up attached a native carrier' });
-          const paneAddr = nativeAddresses().find(a => a.agent === savedPaneAgent.id);
-          assert.equal(paneAddr.viaMonitor, 1);
-          await terminal.waitFor(() => taskText(paneAddr.id).includes('Editing src/agents.ts'),
-            { label: 'pane carrier records live steps' });
-          writeFileSync(carrierGate, '');
-          await terminal.waitFor(() => received().length >= beforePane + 1 && returnStates().every(s => s === 'submitted'),
-            { label: 'pane carrier returned by Monitor' });
-          terminal.write('\x1b');
-          await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
-            { label: 'return focus from the Agent pane to the main composer' });
-
-          // 3) mcp__rh__message_agent follow-up on a legacy saved agent attaches a Monitor carrier.
+          // mcp__rh__message_agent follow-up on a legacy saved agent attaches a Monitor carrier.
           rmSync(carrierGate, { force: true });
           const beforeMsg = received().length;
           await say('Follow up on the saved agent. Agent ' + savedMsgAgent.id + '.');
@@ -444,18 +429,22 @@ exit 7
       if (monitorBusy) {
         await say('Run the foreground hold.');
         await terminal.waitFor(() => existsSync(resumeReturn + '.started'), { label: 'the shell tool is actually running' });
-      }
-      await say(prompt);
-      if (monitorBusy) {
+        await openAgentsTab();
+        await click('Start assignment');
+        await terminal.waitFor('Message GLM 5.3');
+        await fillPane('follow-up', 'Message GLM 5.3', 'Review the export API.');
+        terminal.write('\x1b');
+        await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
+          { label: 'return focus from the Agent pane while the shell tool is held' });
         const disposition = () => {
           const db = activityDatabase();
-          try { return db.prepare('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL').get()?.state; }
+          try { return db.prepare('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL ORDER BY id DESC').get()?.state; }
           finally { db.close(); }
         };
-        await terminal.waitFor(() => nativeAddresses().length === 1 && turns()[0]?.state === 'running',
-          { label: 'the shorthand starts a native task while the foreground tool is held' });
-        await captureAgentRow('carrier-busy', 'OpenCode · GLM 5.3', /\d+s/, 'Review the export API');
-        await terminal.waitFor(() => turns()[0]?.state === 'done' && disposition() !== 'pending',
+        await terminal.waitFor(() => nativeAddresses().length === 1 && turns().at(-1)?.state === 'running',
+          { label: 'the pane follow-up starts a native task while the foreground tool is held' });
+        await captureAgentRow('carrier-busy', 'OpenCode · GLM 5.3', /\d+s/, 'Start assignment');
+        await terminal.waitFor(() => turns().at(-1)?.state === 'done' && disposition() !== 'pending',
           { label: 'the result is offered while the shell tool is held' });
         // Past finish-notices.js's 5s offer window: busy conversation must keep it offering.
         await terminal.pump(5500);
@@ -475,6 +464,7 @@ exit 7
         console.log('PASS · monitor-busy through a held foreground shell tool in the installed Claude binary.');
         return;
       }
+      await say(prompt);
       if (!working) {
         await terminal.waitFor(view => view.includes(initial) && launchRow.test(view),
           { label: 'native Agent launch' });
@@ -744,7 +734,7 @@ exit 7
             await restart('SIGHUP');
           }
           if (paneFollow) {
-            await say('/rh agents');
+            await openAgentsTab();
             await click('✓ Start assignment');
             await terminal.waitFor('Message GLM 5.3');
             writeFileSync(join(base, 'agent-pane.txt'), await terminal.text());

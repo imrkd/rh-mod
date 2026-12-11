@@ -2,7 +2,7 @@
 import { dataFolder } from '../plugins/rh/gateway/data-folder.mjs';
 import './support/container-only.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,7 +31,6 @@ async function check(repo, env) {
   const typeRh = async () => {
     terminal.write('/rh');
     await until('Open the Harnesses pane');
-    await until('Review waiting permissions, revoke standing approvals, or reply by ID');
     assert.ok(!(await display()).includes('/rh-permissions'), 'The picker still exposes a second rh-mod command');
   };
 
@@ -70,15 +69,6 @@ async function check(repo, env) {
   try {
     await until('Claude Code');
     await terminal.pump(700, { allowExit: true });
-    await typeRh();
-    terminal.write('\t');
-    await until('[agents | usage | permissions | stop | ask | settings | help]');
-    terminal.write('per');
-    await until('Review waiting permissions, revoke standing approvals, or reply by ID');
-    terminal.write('\t');
-    await until('❯ /rh permissions');
-    terminal.write('\r');
-    await until('No pending requests or standing approvals');
     await openPane();
     await activate('\x1b[D', 'No named agents.');
     await activate('\x1b[C', 'Other harnesses');
@@ -167,42 +157,10 @@ async function check(repo, env) {
     await until('Inspect the first caller.');
     terminal.write('\x1b');
     await until('Inspect the first caller.', false);
-    const held = 'c18e1111-1111-4111-8111-111111111111', batch = 'bee11111-1111-4111-8111-111111111111';
-    const clock = Date.now();
-    const autocompleteDb = new DatabaseSync(join(dataFolder(env), 'activity.sqlite'));
-    autocompleteDb.exec('PRAGMA busy_timeout=5000');
-    try {
-      autocompleteDb.prepare('INSERT INTO agents(id,root,brief,route,model) VALUES(?,?,?,?,?)')
-        .run(held, root, 'Review installed autocomplete', JSON.stringify({harness:'Codex',adapter:'Codex',workspace:'project'}),
-          'gpt-6.2-sol');
-      autocompleteDb.prepare(`INSERT INTO turns(agent,batch,input,state,created,started,heartbeat,event) VALUES(?,?,?,'running',?,?,?,?)`)
-        .run(held, batch, 'Review installed autocomplete', clock, clock, clock, 'Reading fixture.ts');
-      autocompleteDb.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,'autocomplete','fixture',?,?)").run(root, batch, SESSION);
-      const modelRequests = () => existsSync(env.RH_MOD_FIXTURE_AUDIT) ? readFileSync(env.RH_MOD_FIXTURE_AUDIT, 'utf8')
-        .split('\n').filter(line => line.includes('/v1/messages')).length : 0;
-      const before = modelRequests();
-      terminal.write('/rh stop ');
-      await terminal.pump(900);
-      const afterSpace = (await display()).includes('c18e · Review installed autocomplete');
-      assert.equal(afterSpace, false, 'The pinned engine does not complete an empty token');
-      terminal.write('c');
-      await until('c18e · Review installed autocomplete');
-      await until('Codex · GPT-6.2-Sol · Reading fixture.ts');
-      terminal.write('\t');
-      await until('❯ /rh stop c18e');
-      terminal.write('\r');
-      await until('Stopping Review installed autocomplete (c18e).');
-      assert.equal(autocompleteDb.prepare('SELECT state FROM turns WHERE agent=?').get(held).state,'stopping');
-      assert.equal(modelRequests(), before, 'A command stop makes no Claude model request');
-      console.log('PASS · /rh stop offers nothing after the space. After c it offers c18e, title, harness and model. Tab inserts c18e and Enter stops it with zero Claude model requests.');
-    } finally {
-      autocompleteDb.close();
-    }
     console.log('PASS · The installed Agent pane shows the assignment and follow-up with both turns’ steps.');
     console.log('PASS · A long log follows new steps and keeps its place after scrolling away.');
     console.log('PASS · Reopening a long log shows its newest page and loads earlier pages on request.');
-    console.log('PASS · Tab completes /rh permissions. '
-      + 'One Enter opens /rh, arrows select pane tabs, and Escape closes the pane so /rh can reopen it.');
+    console.log('PASS · One Enter opens /rh, arrows select pane tabs, and Escape closes the pane so /rh can reopen it.');
   } finally {
     await terminal.kill('SIGHUP');
   }

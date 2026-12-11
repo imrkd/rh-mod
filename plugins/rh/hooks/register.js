@@ -1,7 +1,7 @@
 import { conversationRows } from './conversation.js';
 import { PANE, paneTabs } from './state.js';
 import { toolReply } from './tools.js';
-import { completeCommand, runCommand } from './commands.js';
+import { runCommand } from './commands.js';
 import { composePrompt, endSession, paneClosed, startSession } from './session-hooks.js';
 import { toolDefinitions } from './tool-definitions.js';
 import { drawPane } from './pane.js';
@@ -79,7 +79,6 @@ export function register(on) {
     }
     return next(e);
   });
-  on('prompt.autocomplete', {text:/^\/rh(?:[ \t]|$)/i}, completeCommand);
   for (const [name] of toolDefinitions) on('tool.run', { tool: 'mcp__rh__' + name }, toolReply);
   on('command.run', { command: 'rh' }, runCommand);
   conversationRows(on);

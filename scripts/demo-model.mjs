@@ -217,6 +217,20 @@ function parent(body) {
   const reopen = words.match(/^Reopen the permission for agent ([a-f0-9-]+)\.$/);
   if (!result && process.env.RH_MOD_FIXTURE_PERMISSION_TARGET && reopen)
     return request('review_agent_permission', { agent_id: reopen[1] });
+  const permSource = recent?.name === 'ToolSearch'
+    ? history.filter(m => m.role === 'user').flatMap(blocks).findLast(b => b.type === 'text' && /^Run permission fixture /.test(b.text))?.text || ''
+    : words;
+  const permRun = permSource.match(/^Run permission fixture (Claude|Codex|agy|OpenCode):\s*(.+)$/);
+  if ((!result || recent?.name === 'ToolSearch') && permRun) {
+    const [, harness, prompt] = permRun;
+    if (harness === 'OpenCode') {
+      return body.tools.some(t => t.name === 'mcp__rh__launch_unlisted_agent')
+        ? request('launch_unlisted_agent', { harness: 'OpenCode', model: 'rhfixture/review', description: 'Permission fixture', prompt })
+        : toolUse('ToolSearch', { query: 'select:mcp__rh__launch_unlisted_agent' });
+    }
+    const type = { Claude: 'work-claude-sonnet', Codex: 'sol', agy: 'neon' }[harness];
+    return startAgent(type, prompt, 'Permission fixture', { ...(harness === 'agy' ? { effort: 'high' } : {}) });
+  }
   const writer = words.match(/^Have (OpenCode|agy) add body matching/i)?.[1];
   if (!result && writer)
     return startAgent(writer === 'agy' ? 'neon' : 'opencode-rhfixture-review',
@@ -288,7 +302,7 @@ function parent(body) {
     if (value?.map)
       return reply(value.opened ? 'Opened ' + value.map + '.' : value.summary || 'The pane is unavailable on this surface.');
     if (recent?.name?.endsWith('__create_named_agent') && value?.agent_type)
-      return reply('Created ' + value.agent_type + '. Use /rh ask ' + value.name + ' with an assignment.');
+      return reply('Created ' + value.agent_type + '.');
     const agents = value?.agents;
     if (agents)
       return reply(
