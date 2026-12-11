@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { parseJson as json, transaction } from './database.mjs';
 import {
   recordSessionCost,
@@ -169,6 +170,11 @@ async function runTurn(ctx, row, origin) {
     if (getTurnState(db, row.id) === 'stopping') ctl.abort();
     ctl.signal.throwIfAborted();
     disabled.requireEnabled(r);
+    const workdir = space
+      ? (space.cwd === space.worktree || await stat(space.cwd).then((st) => st.isDirectory(), () => false)
+        ? space.cwd
+        : space.worktree)
+      : projectRoot;
     const envelope = [
       space?.preparation?.turn === row.id && space.preparation.note,
       space && (created || !row.thread) && linkedWorktreeNote,
@@ -176,7 +182,7 @@ async function runTurn(ctx, row, origin) {
       space &&
         input.includes(root) &&
         'Use paths relative to your assigned working directory, ' +
-          space.cwd +
+          workdir +
           ', for project edits.',
       input,
     ]
@@ -192,7 +198,7 @@ async function runTurn(ctx, row, origin) {
     result = await runHarness(
       { ...r, model },
       {
-        root: space?.cwd || projectRoot,
+        root: workdir,
         projectRoot,
         repoRoot: space?.repo,
         worktreeRoot: space?.worktree,

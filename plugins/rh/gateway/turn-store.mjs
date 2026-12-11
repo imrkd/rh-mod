@@ -1,3 +1,4 @@
+import { maskSecrets } from '../activity-labels.js';
 import { descendantPrefix } from './database.mjs';
 import { utf8Prefix } from './text-preview.mjs';
 
@@ -193,7 +194,10 @@ export function hasPendingTurnPermission(db, turnId) {
 }
 
 export function closePendingTurnPermissions(db, turnId) {
-  db.prepare("UPDATE agent_permissions SET decision='closed' WHERE turn=? AND decision IS NULL").run(turnId);
+  const rows = db.prepare('SELECT id, description FROM agent_permissions WHERE turn=? AND decision IS NULL').all(turnId);
+  if (!rows.length) return;
+  const close = db.prepare("UPDATE agent_permissions SET decision='closed', description=?, choices=NULL WHERE id=? AND decision IS NULL");
+  for (const row of rows) close.run(maskSecrets(row.description), row.id);
 }
 
 export function getInstructionTurn(db, requestId) {

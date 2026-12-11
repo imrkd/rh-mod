@@ -7,7 +7,7 @@ import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { lstat, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gatewayProject } from './support/gateway-project.mjs';
 
@@ -411,4 +411,31 @@ test('what a live process is working on is left alone, and a lock whose holder i
   const discarded = await project.call('discard', { agentId: agent.id });
   assert.equal(discarded.removed, true);
   assert.deepEqual(locked(), []);
+});
+
+test('a worktree agent that renames its starting subfolder finishes done with its edits recorded and can take a follow-up', async (t) => {
+  const project = await gatewayProject(t);
+  await project.write('sub/file.txt', 'before\n');
+  project.commit('Add subfolder');
+  const sub = join(project.root, 'sub');
+
+  const open = await project.startOpen('Rename subfolder', {
+    directory: sub,
+    route: { harness: 'Codex', model: 'test', workspace: 'worktree' },
+  });
+  await rename(join(open.tree, 'sub'), join(open.tree, 'renamed'));
+  await writeFile(join(open.tree, 'renamed', 'file.txt'), 'after\n');
+
+  const done = await project.finish(open);
+  assert.equal(done.state, 'done', done.error);
+  assert.equal(done.error, null);
+  assert.ok(done.work.files.includes('renamed/file.txt'), JSON.stringify(done.work));
+  assert.ok(done.work.files.includes('sub/file.txt'), JSON.stringify(done.work));
+  owns(await project.leftovers(), open.id);
+
+  const next = await project.followUp(open, 'Continue after rename');
+  assert.equal(next.state, 'done', next.error);
+  const resumes = (await project.events()).filter((e) => e.method === 'thread/resume');
+  assert.equal(resumes.length, 1);
+  assert.equal(resumes[0].params.cwd, open.tree);
 });

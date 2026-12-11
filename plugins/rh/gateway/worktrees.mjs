@@ -166,7 +166,7 @@ export async function verifyWorkspace(space) {
   if (
     !st.isDirectory() ||
     !treeReal ||
-    (await realpath(await git(space.cwd, ['rev-parse', '--show-toplevel']))) !== treeReal ||
+    (await realpath(await git(space.worktree, ['rev-parse', '--show-toplevel']))) !== treeReal ||
     !(await exactRegisteredWorktree(space.repo, treeReal)) ||
     !(await hasExactWorktreeMetadata(space.repo, space.worktree))
   )

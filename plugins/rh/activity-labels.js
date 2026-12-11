@@ -26,6 +26,7 @@ const forms = {
   delegate: ['Briefing a subagent: ', 'Briefing a subagent'],
   skill: ['Using skill ', 'Using a skill'],
   plan: ['', 'Updating its plan'],
+  wait: ['', 'Waiting on a timer'],
   think: ['', status.thinking],
   tool: ['Using ', 'Using a tool'],
 };
@@ -115,7 +116,7 @@ const tools = {
   read_file: 'read', view_file: 'read', view_file_outline: 'read', write_file: 'write', write_to_file: 'write',
   replace_file_content: 'edit', multi_replace_file_content: 'edit', run_command: 'run', grep_search: 'search',
   find_by_name: 'search', list_dir: 'list', read_url_content: 'fetch', search_web: 'web',
-  edit_file: 'edit', invoke_subagent: 'delegate', update_steps: 'plan',
+  edit_file: 'edit', invoke_subagent: 'delegate', update_steps: 'plan', schedule: 'wait',
 };
 const pathKeys = ['file_path', 'filePath', 'path', 'Path', 'AbsolutePath', 'TargetFile', 'FilePath', 'notebook_path', 'DirectoryPath', 'SearchDirectory'];
 const targetKeys = {
@@ -134,7 +135,7 @@ const HIDDEN = '•••';
 const secretWord = '(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|private[-_]?key|credentials?)';
 const secrets = [
   // --token abc, --api-key=abc, -p abc for a password flag
-  [new RegExp('(--?[\\w-]*' + secretWord + '[\\w-]*(?:=|\\s+))(?:"[^"]*"|\'[^\']*\'|\\S+)', 'gi'), '$1' + HIDDEN],
+  [new RegExp('(?<![\\w.-])(--?[\\w-]*' + secretWord + '[\\w-]*(?:=|\\s+))(?:"[^"]*"|\'[^\']*\'|\\S+)', 'gi'), '$1' + HIDDEN],
   // API_TOKEN=abc, password: abc
   [new RegExp('\\b([\\w.-]*' + secretWord + '[\\w.-]*\\s*[=:]\\s*)(?:"[^"]*"|\'[^\']*\'|[^\\s&"\']+)', 'gi'), '$1' + HIDDEN],
   // Authorization: Bearer abc
@@ -142,6 +143,8 @@ const secrets = [
   [/\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1' + HIDDEN],
   // https://user:password@host
   [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1' + HIDDEN + '@'],
+  // Signed URL query parameters: ?X-Amz-Signature=abc, &X-Goog-Signature=abc, &Signature=abc, &sig=abc
+  [/([?&](?:(?:x-(?:amz|goog)-)?signature|sig)=)[^\s&"'#]+/gi, '$1' + HIDDEN],
   // Keys recognisable by their shape.
   [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})/g, HIDDEN],
 ];

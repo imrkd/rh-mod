@@ -1,4 +1,5 @@
 import { descendantPrefix } from './database.mjs';
+import { closePendingTurnPermissions } from './turn-store.mjs';
 
 // A batch has one local runner. Its PID is used only to establish absence.
 // A quiet or reused PID cannot prove that a prompt failed, or authorize a replay.
@@ -74,9 +75,7 @@ export function reconcileRunners(db, root, time = Date.now()) {
         );
         for (const turn of unfinished) {
           close.run(...interrupted(turn), turn.id);
-          db.prepare(
-            "UPDATE agent_permissions SET decision='closed' WHERE turn=? AND decision IS NULL",
-          ).run(turn.id);
+          closePendingTurnPermissions(db, turn.id);
         }
       }
       db.exec('COMMIT');

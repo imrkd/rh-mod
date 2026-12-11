@@ -1266,3 +1266,75 @@ test('runAntigravity names the denied tool and target when denied_actions arrive
   );
   assert.ok(events.log.some(([tag, kind, , body]) => tag === 'record' && kind === 'permission-denied' && typeof body === 'string' && body.includes('write_file') && body.includes(target)));
 });
+
+test('runAntigravity masks credentials in permission denial errors while keeping the prompt text intact', async (t) => {
+  const { root, writeBin } = await isolatedEnv(t);
+  const cmd = 'curl -H "Authorization: Bearer abc123" https://api.example.com/v1';
+  await writeBin('agy', `
+    import { createInterface } from 'node:readline';
+    import { spawn } from 'node:child_process';
+    import { readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const hookDir = process.argv[process.argv.indexOf('--add-dir') + 1];
+    const hooks = JSON.parse(readFileSync(join(hookDir, '.agents', 'hooks.json'), 'utf8'));
+    const command = Object.values(hooks)[0].PreToolUse[0].hooks[0].command;
+    const runHook = (payload) => new Promise((ok, fail) => {
+      const child = spawn(command, { shell: true, cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('error', fail);
+      child.on('close', (code) => code === 0 ? ok(JSON.parse(out)) : fail(Error('hook exited ' + code)));
+      child.stdin.end(JSON.stringify(payload));
+    });
+    const conv = 'conv-sec-deny';
+    const cmd = ${JSON.stringify(cmd)};
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (!line.trim()) continue;
+      console.log(JSON.stringify({ event: 'init', init: { cwd: process.cwd(), model: 'test', permission_mode: 'request-review' } }));
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: conv, step_type: 'tool', step_index: 2, state: 'ACTIVE', tool_name: 'run_command',
+          tool_info: { name: 'run_command', parameters: { CommandLine: cmd } },
+        },
+      }));
+      await runHook({
+        hookEventName: 'PreToolUse', cwd: process.cwd(), workspacePaths: [process.cwd(), hookDir],
+        conversationId: conv, stepIdx: 2,
+        toolCall: { id: 'call-run', name: 'run_command', args: { CommandLine: cmd } },
+      });
+      console.log(JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: conv, step_type: 'tool', step_index: 2, state: 'ERROR', tool_name: 'run_command',
+          tool_info: { name: 'run_command', parameters: { CommandLine: cmd }, error: { message: 'permission denied' } },
+        },
+      }));
+      process.stderr.write('a tool required the "run_command" permission that headless mode cannot prompt for\\n');
+      console.log(JSON.stringify({
+        event: 'result',
+        result: { conversation_id: conv, status: 'SUCCESS', response: '', denied_actions: [{ action: 'run_command', display_name: 'Run' }] },
+      }));
+      process.exit(0);
+    }
+  `);
+  const prompts = [];
+  const events = {
+    ...stubEvents(),
+    permission: async (description) => {
+      prompts.push(description);
+      return { allowed: false };
+    },
+  };
+  await assert.rejects(
+    runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, new AbortController().signal),
+    (err) => {
+      assert.match(err.message, /Permission denied for /);
+      assert.match(err.message, /Authorization: Bearer •••/);
+      assert.equal(err.message.includes('abc123'), false, err.message);
+      return true;
+    },
+  );
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0].includes('Authorization: Bearer abc123'), prompts[0]);
+});
