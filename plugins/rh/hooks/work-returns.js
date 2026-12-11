@@ -1,6 +1,6 @@
 import { announceFinish, announceQuestion } from './finish-notices.js';
 import { toolAgentReference } from './run-reading.js';
-import { gateway } from './gateway.js';
+import { gateway, showNodeHelpOnce } from './gateway.js';
 import { pending } from './run-reading.js';
 import { askPermission, permissionDialogOpen } from './permissions.js';
 import { isSecretQuestion, questionHandoff, secretQuestionHandoff } from './question-handoff.js';
@@ -104,6 +104,7 @@ export async function restoreReturns($, isRetry = false) {
       schedule($);
     } catch (error) {
       if (token !== restoreToken) return;
+      showNodeHelpOnce($, error);
       if (isNodeHelp(error) || attempt >= maxRestoreAttempts) {
         cancelRestoreRetry(session);
         return;

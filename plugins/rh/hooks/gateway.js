@@ -2,6 +2,16 @@ import { isStoreRefusal } from '../store-refusal.js';
 
 const nodeHelp =
   'Use Node.js 22.13 or newer on Claude Code’s PATH to run rh-mod. After installing Node, reopen Claude Code and run /rh.';
+let nodeHelpShown = false;
+export const resetNodeHelp = () => { nodeHelpShown = false; };
+export const isNodeHelpError = error => error?.message === nodeHelp;
+export function showNodeHelpOnce($, error) {
+  if (nodeHelpShown || !isNodeHelpError(error)) return false;
+  nodeHelpShown = true;
+  try { $.ui.toast(nodeHelp, { timeoutMs: 10000 }); }
+  catch { /* Toast is optional when no UI surface is attached. */ }
+  return true;
+}
 
 let quotaObserver;
 export const observeQuota = callback => { quotaObserver = callback; };

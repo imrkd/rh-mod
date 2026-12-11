@@ -1,4 +1,4 @@
-import { gateway } from './gateway.js';
+import { gateway, showNodeHelpOnce } from './gateway.js';
 import { acceptSessionAllowance, clearSessionAllowance } from './pane-data.js';
 import { hasAlternateClaudeAuth } from '../gateway/claude-auth-env.mjs';
 
@@ -74,5 +74,5 @@ export function measureAllowanceAtStart($) {
     if (!id || !cwd || !identity || chat !== current || Date.now() >= deadline) return;
     Object.assign(current, {id, cwd, sent:true});
     current.bound = await publish($, current, 'bind', identity, limits, observedAt, deadline);
-  })().catch(() => { /* A failed startup stays unbound. */ });
+  })().catch(error => { showNodeHelpOnce($, error); /* A failed startup stays unbound. */ });
 }

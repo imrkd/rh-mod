@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isSignedOutText, signInCommand, signedOutMessage, signedOutNote } from '../plugins/rh/signed-out.js';
+import { recheckSignedOutHarness } from '../plugins/rh/gateway/model-list.mjs';
 import { publishQuota } from '../plugins/rh/hooks/gateway.js';
 import { registerAgentTypes } from '../plugins/rh/hooks/agent-types.js';
 import { submitAccount, updateAccount } from '../plugins/rh/hooks/pane-navigation.js';
@@ -79,6 +80,7 @@ if (name === 'codex') {
     if (!m.method) continue;
     if (m.method === 'initialize') send({ id: m.id, result: { userAgent: 'fixture' } });
     else if (m.method === 'account/read') {
+      if (mode === 'slow-recheck') continue;
       if (mode === 'signed-out') send({ id: m.id, result: { account: null, requiresOpenaiAuth: true } });
       else send({ id: m.id, result: { account: { type: 'chatgpt' }, requiresOpenaiAuth: true, userId: 'u1', workspaceRouting: { chatgptAccountId: 'w1' } } });
     } else if (m.method === 'account/rateLimits/read') {
@@ -115,6 +117,9 @@ if (name === 'agy') {
     process.exit(0);
   }
   if (args[0] === 'models') {
+    if (mode === 'slow-recheck') {
+      await new Promise((r) => setTimeout(r, 15000));
+    }
     if (mode === 'signed-out') {
       process.stderr.write('Error: Not signed in. Run agy acp --login.\\n');
       process.exit(1);
@@ -131,6 +136,9 @@ if (name === 'agy') {
 if (name === 'opencode') {
   const mode = state.opencode;
   if (args[0] === 'models') {
+    if (mode === 'slow-recheck') {
+      await new Promise((r) => setTimeout(r, 15000));
+    }
     if (mode === 'signed-out-empty') {
       process.exit(0);
     }
@@ -679,4 +687,99 @@ test('adding, renaming, re-verifying, and forgetting a saved Claude account refr
   // 4. Forget account -> retires its Agent types immediately.
   await updateAccount($, draft, 'forget');
   assert.equal(registered.has('rh:studio-sonnet'), false, 'forgetting account should retire its Agent types');
+});
+
+test('a slow or errored sign-in recheck does not refuse launch and preserves recorded state, while positive sign-out still refuses', async (t) => {
+  const f = await authFixture(t);
+  const session = randomUUID();
+
+  // Record Codex as signed out first.
+  await f.setState({ codex: 'signed-out' });
+  await f.call('quota-reading', { session, refresh: true });
+
+  // Positive sign-out during recheck still refuses the launch.
+  await assert.rejects(
+    f.call('start', { session, message: 'Still signed out', route: { harness: 'Codex', model: 'gpt-6.2-sol', workspace: 'project' } }),
+    (err) => err.message === 'Codex is signed out; sign in with codex login and try again.',
+  );
+
+  // Slow account/read recheck times out (> 2500ms), does NOT refuse the launch, and leaves recorded state intact.
+  await f.setState({ codex: 'slow-recheck' });
+  const [launched] = await f.call('start', {
+    session,
+    message: 'Launch during slow recheck',
+    route: { harness: 'Codex', model: 'gpt-6.2-sol', workspace: 'project' },
+    waitMs: 6000,
+  });
+  assert.equal(launched.state, 'done', launched.error);
+  assert.match(launched.turns[0].reply, /Codex signed-in answer/);
+  const disabledAfter = await f.call('disabled-harnesses', {});
+  assert.equal(
+    disabledAfter.signedOutTargets?.['harness:Codex'],
+    'Codex is signed out; sign in with codex login and try again.',
+    'timed-out recheck leaves the recorded signed-out state as is',
+  );
+
+  // Direct recheckSignedOutHarness checks for Codex, agy, OpenCode and Claude timeouts/errors vs positive sign-out.
+  const origPath = process.env.PATH;
+  const origXdg = process.env.XDG_DATA_HOME;
+  process.env.PATH = f.env.PATH;
+  process.env.XDG_DATA_HOME = f.env.XDG_DATA_HOME;
+  t.after(() => {
+    process.env.PATH = origPath;
+    if (origXdg === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = origXdg;
+  });
+
+  const makeAuth = () => {
+    const calls = [];
+    return { calls, set: (harness, status) => calls.push([harness, status]) };
+  };
+
+  // Timeout on Codex, agy, OpenCode, Claude returns false and does not mutate auth.
+  await f.setState({ codex: 'slow-recheck', agy: 'slow-recheck', opencode: 'slow-recheck' });
+  for (const adapter of ['Codex', 'agy', 'OpenCode']) {
+    const auth = makeAuth();
+    const stillSignedOut = await recheckSignedOutHarness(adapter, { root: f.root, auth, budget: 200 });
+    assert.equal(stillSignedOut, false, `${adapter} timeout must not count as signed out`);
+    assert.deepEqual(auth.calls, [], `${adapter} timeout must leave recorded auth state unchanged`);
+  }
+  {
+    const auth = makeAuth();
+    const accounts = {
+      inspectPrimary: (signal) => new Promise((_, reject) => {
+        const hold = setTimeout(() => reject(Error('expected abort')), 5000);
+        signal.addEventListener('abort', () => { clearTimeout(hold); reject(signal.reason); }, { once: true });
+      }),
+    };
+    const stillSignedOut = await recheckSignedOutHarness('Claude', { accounts, root: f.root, auth, budget: 100 });
+    assert.equal(stillSignedOut, false, 'Claude timeout must not count as signed out');
+    assert.deepEqual(auth.calls, [], 'Claude timeout must leave recorded auth state unchanged');
+  }
+
+  // Non-auth network errors also return false and leave recorded state unchanged.
+  await f.setState({ codex: 'network-error', agy: 'network-error', opencode: 'network-error' });
+  for (const adapter of ['Codex', 'agy', 'OpenCode']) {
+    const auth = makeAuth();
+    const stillSignedOut = await recheckSignedOutHarness(adapter, { root: f.root, auth, budget: 1000 });
+    assert.equal(stillSignedOut, false, `${adapter} network error must not count as signed out`);
+    assert.deepEqual(auth.calls, [], `${adapter} network error must leave recorded auth state unchanged`);
+  }
+
+  // Real signed-out responses still return true for every adapter.
+  await f.setState({ codex: 'signed-out', agy: 'signed-out', opencode: 'signed-out-error' });
+  for (const adapter of ['Codex', 'agy', 'OpenCode']) {
+    const auth = makeAuth();
+    const stillSignedOut = await recheckSignedOutHarness(adapter, { root: f.root, auth, budget: 1500 });
+    assert.equal(stillSignedOut, true, `${adapter} real signed-out response must still return true`);
+  }
+  {
+    const auth = makeAuth();
+    const accounts = { inspectPrimary: async () => ({ status: 'signed-out', login: null }) };
+    assert.equal(
+      await recheckSignedOutHarness('Claude', { accounts, root: f.root, auth, budget: 500 }),
+      true,
+      'Claude real signed-out response must still return true',
+    );
+  }
 });

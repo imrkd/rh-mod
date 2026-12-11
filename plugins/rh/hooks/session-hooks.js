@@ -15,6 +15,7 @@ import { pruneWatchedOnClose, readLoop, resetPaneData } from './pane-data.js';
 import { markPaneClosed, resetPaneNavigation } from './pane-navigation.js';
 import { registerTools } from './tools.js';
 import { commandHint } from './command-menu.js';
+import { resetNodeHelp, showNodeHelpOnce } from './gateway.js';
 
 // Point Claude to the skill before it picks an external agent type.
 export const systemPromptLine =
@@ -33,6 +34,7 @@ export function paneClosed($, e, next) {
   return next(e);
 }
 export async function startSession($) {
+  resetNodeHelp();
   resetHostSession();
   resetPaneNavigation();
   resetPaneData();
@@ -52,6 +54,7 @@ export async function startSession($) {
   });
   await registerTools($);
   await restoreNativeTasks($).catch(async error => {
+    showNodeHelpOnce($, error);
     try { await $.ui.log('rh-mod native: restore tasks: ' + String(error?.message || error), {to:'debug'}); }
     catch { /* Debug log is optional. */ }
   });
@@ -59,9 +62,10 @@ export async function startSession($) {
   try {
     await readLoop($);
     if (S.loopAgents.length) redraw($);
-  } catch { /* The host may have no active project yet. */ }
+  } catch (error) { showNodeHelpOnce($, error); /* The host may have no active project yet. */ }
 }
 export async function endSession($, session) {
+  resetNodeHelp();
   stopAgentTypes();
   resetPaneNavigation();
   resetPaneData();

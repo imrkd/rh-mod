@@ -354,6 +354,113 @@ test('session.start and session.measure drive the shared allowance through the p
   await hooks.get('session.end')($, {sessionId:session}, next);
 });
 
+test('after session.end with reason clear and classic.SessionStart, allowance measuring and agent-type refresh work for the new session', async t => {
+  const {root, main, work, call, identity, link} = await fixture(t, true);
+  await loginRecord(main, 'personal');
+  await identity(work, 'personal');
+  await link(work, 'Same payer');
+
+  const hooks = new Map(), next = e => e, writes = [], timers = [];
+  let modelReads = 0;
+  let session = 'chat-before-clear';
+  const $ = summaryHost(root, (op, body) => {
+    if (op === 'agent-models') modelReads++;
+    const reply = call(op, body);
+    if (op === 'claude-session-allowance') writes.push({ action: body.action, session: body.session, reply });
+    return reply;
+  }, session);
+  Object.assign($.session, {
+    id: async () => session,
+    identity: async () => engineAccount,
+    usage: async () => ({ rateLimits: sessionWindows(10, 20) }),
+  });
+  $.clock.every = (ms, fn) => {
+    const entry = { ms, fn, cancelled: false };
+    timers.push(entry);
+    return { cancel() { entry.cancelled = true; } };
+  };
+  $.tool = $.command = { register: async () => ({ dispose: async () => {} }) };
+  $.agent = {
+    register: async spec => ({ agent: spec.name, dispose: async () => {} }),
+    list: async () => [],
+  };
+  register((event, ...handlers) => {
+    hooks.set(event, handlers.at(-1));
+    return { catch() {} };
+  });
+
+  // 1. Initial session.start binds allowance and arms the 15m agent-types refresh timer.
+  await hooks.get('session.start')($, {}, next);
+  for (let i = 0; !writes.length && i < 40; i++) await delay(25);
+  assert.equal(writes[0]?.action, 'bind');
+  assert.equal(writes[0]?.session, 'chat-before-clear');
+  assert((await writes[0].reply).accepted);
+  const firstTimer = timers.find(entry => entry.ms === 15 * 60000 && !entry.cancelled);
+  assert.ok(firstTimer, '15m agent-types refresh timer is armed at session.start');
+
+  // Initial classic.SessionStart with source 'startup' does not duplicate startup.
+  const classicStart = hooks.get('classic.SessionStart');
+  assert.equal(typeof classicStart, 'function', 'register hooks classic.SessionStart');
+  const writesBeforeStartup = writes.length;
+  await classicStart($, { hook_event_name: 'SessionStart', source: 'startup', session_id: session, cwd: root, transcript_path: '' }, next);
+  await delay(50);
+  assert.equal(writes.length, writesBeforeStartup, 'initial startup classic.SessionStart does not re-bind');
+
+  // 2. /clear ends the old session, revoking allowance and cancelling the refresh timer.
+  await hooks.get('session.end')($, { sessionId: session, reason: 'clear' }, next);
+  assert.equal(firstTimer.cancelled, true, 'session.end cancels the 15m refresh timer');
+  assert.ok(writes.some(w => w.action === 'end' && w.session === 'chat-before-clear'));
+
+  // 3. New session id becomes active and classic.SessionStart (source: 'clear') sets it up again.
+  session = 'chat-after-clear';
+  const writesBeforeClearStart = writes.length;
+  await classicStart($, { hook_event_name: 'SessionStart', source: 'clear', session_id: session, cwd: root, transcript_path: '' }, next);
+  for (let i = 0; writes.length <= writesBeforeClearStart && i < 40; i++) await delay(25);
+  const rebound = writes.slice(writesBeforeClearStart).find(w => w.action === 'bind' && w.session === 'chat-after-clear');
+  assert.ok(rebound, 'allowance binds for the new session id after /clear');
+  assert((await rebound.reply).accepted);
+
+  // Allowance measuring works again for the new session id.
+  const writesBeforeMeasure = writes.length;
+  hooks.get('session.measure')($, { changed: ['rateLimits'], rateLimits: sessionWindows(33, 55) }, next);
+  for (let i = 0; writes.length <= writesBeforeMeasure && i < 40; i++) await delay(25);
+  const measured = writes.slice(writesBeforeMeasure).find(w => w.action === 'measure' && w.session === 'chat-after-clear');
+  assert.ok(measured, 'session.measure publishes for the new session id after /clear');
+  assert((await measured.reply).accepted);
+
+  // Agent-type refresh timer is armed again and refreshes models when it fires.
+  const secondTimer = timers.find(entry => entry.ms === 15 * 60000 && !entry.cancelled);
+  assert.ok(secondTimer && secondTimer !== firstTimer, 'a fresh 15m agent-types refresh timer is armed');
+  const readsBeforeRefresh = modelReads;
+  await secondTimer.fn();
+  assert.ok(modelReads > readsBeforeRefresh, 'agent-types refresh reads models again for the new session');
+
+  // Compaction under the same session does not tear down or re-bind.
+  const writesBeforeCompact = writes.length;
+  await classicStart($, { hook_event_name: 'SessionStart', source: 'compact', session_id: session, cwd: root, transcript_path: '' }, next);
+  await delay(50);
+  assert.equal(writes.length, writesBeforeCompact, 'compact does not restart the session');
+  assert.equal(secondTimer.cancelled, false, 'compact keeps the active refresh timer');
+
+  // 4. /logout followed by a resumed or startup session restarts cleanly too.
+  await hooks.get('session.end')($, { sessionId: session, reason: 'logout' }, next);
+  assert.equal(secondTimer.cancelled, true);
+  session = 'chat-after-logout';
+  const writesBeforeLogoutStart = writes.length;
+  await classicStart($, { hook_event_name: 'SessionStart', source: 'startup', session_id: session, cwd: root, transcript_path: '' }, next);
+  for (let i = 0; writes.length <= writesBeforeLogoutStart && i < 40; i++) await delay(25);
+  assert.ok(writes.slice(writesBeforeLogoutStart).some(w => w.action === 'bind' && w.session === 'chat-after-logout'),
+    'allowance re-binds when a new session starts after logout');
+
+  // 5. Real exit keeps full teardown.
+  await hooks.get('session.end')($, { sessionId: session, reason: 'prompt_input_exit' }, next);
+  assert.equal(timers.some(entry => entry.ms === 15 * 60000 && !entry.cancelled), false, 'real exit leaves no active refresh timer');
+  const writesAfterExit = writes.length;
+  hooks.get('session.measure')($, { changed: ['rateLimits'], rateLimits: sessionWindows(44, 66) }, next);
+  await delay(50);
+  assert.equal(writes.length, writesAfterExit, 'real exit keeps allowance measuring stopped');
+});
+
 test('late measurements from another session cannot replace newer windows, and a newer CLI reading can', async t => {
   const {main, call, store} = await fixture(t, true);
   await loginRecord(main, 'personal');
