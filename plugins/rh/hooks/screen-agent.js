@@ -10,6 +10,7 @@ import { carrier } from './run-reading.js';
 import { agentModelDisplayName } from '../models.js';
 import { agentTask } from './agent-row.js';
 import { agentPhase, phaseLabel, phaseGlyph, plural } from './agent-outcome.js';
+import { notePersonStop } from './person-stops.js';
 import { PANE, S, setNotice } from './state.js';
 import { earlierAgentActivity, sessionAction, refresh, updateAgentView } from './pane-data.js';
 import { act, consumeFocus, markAgentFollowUpSent, navigate, openAgents, reviewPermission, toggleAgentReply, toggleAgentSteps } from './pane-navigation.js';
@@ -381,6 +382,7 @@ async function toggleLogMessage($, selected, entry) {
   selected.expanded.add(entry.id);
 }
 async function stopAgent($, view) {
+  notePersonStop(view.id);
   await sessionAction($, 'stop', { agentId: view.id });
   await refresh($);
 }
