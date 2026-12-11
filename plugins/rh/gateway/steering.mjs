@@ -196,6 +196,15 @@ function validateAnswers(required, answers) {
     )
   )
     throw Error('Provide one answer for each question ID.');
+  for (const q of required) {
+    if (!q.options?.length || q.acceptsFreeText) continue;
+    const match = answers.find((a) => a.id === q.id);
+    const labels = q.options.map((o) => o.label);
+    if (!labels.includes(match.answer))
+      throw Error(
+        'Answer for ' + q.id + ' must be one of the offered options: ' + labels.join(', ') + '.',
+      );
+  }
 }
 
 function loadOpenQuestion(db, root, { session, question }) {

@@ -32,7 +32,7 @@ export async function drawPane($, e, next) {
       },
       ...extra,
     });
-  const select = (key, label, value, entries, pick) =>
+  const select = (key, label, value, entries, pick, extra = {}) =>
     Select({
       key,
       ...(label ? { label } : {}),
@@ -42,6 +42,7 @@ export async function drawPane($, e, next) {
         await pick(v);
         redraw($);
       },
+      ...extra,
     });
   // In the terminal every tab is drawn with one cell either side, selected or not. The row then
   // starts at the screens' margin and the names keep their places whichever tab is selected.
