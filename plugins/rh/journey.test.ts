@@ -766,6 +766,11 @@ test('after session.end with reason clear and classic.SessionStart, allowance me
   expect(allowanceCalls).toEqual([{ action: 'bind', session: 'session-one' }]);
   expect(modelCalls).toBeGreaterThan(0);
 
+  // `claude --resume` raises a resume start for the session already set up: no second bind.
+  await $.classic.SessionStart({ source: 'resume', session_id: 'session-one' });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(allowanceCalls).toEqual([{ action: 'bind', session: 'session-one' }]);
+
   await $.session.end({ reason: 'clear', sessionId: 'session-one', resume: { id: 'session-one' } });
   expect(allowanceCalls).toEqual([
     { action: 'bind', session: 'session-one' },

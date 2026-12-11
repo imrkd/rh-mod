@@ -68,8 +68,10 @@ export function register(on) {
     return next(e);
   });
   on('classic.SessionStart', async ($, e, next) => {
-    const restart = e.source === 'clear' || e.source === 'resume' || e.source === 'fork' ||
-      (e.source === 'startup' && sessionState === 'ended');
+    // /clear, /resume and /logout end the session without a new session.start; a fork moves
+    // to a new id. The same id (as on `claude --resume`) is the session already set up.
+    const restart = e.source !== 'compact' && (sessionState === 'ended' ||
+      (sessionState === 'active' && Boolean(activeSessionId) && Boolean(e.session_id) && e.session_id !== activeSessionId));
     if (restart) {
       if (sessionState === 'active') await endSession($, activeSessionId);
       await beginSession($);
