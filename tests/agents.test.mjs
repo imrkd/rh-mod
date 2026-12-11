@@ -115,7 +115,7 @@ async function openTurn({ call, root, dbFile, events }, action, body) {
   };
 }
 const resultBranch = (agent) => 'rh/agent-' + agent.id.slice(0, 8);
-describe('agents', { concurrency: 4 }, () => {
+describe('agents', () => {
 test('three built-in harnesses start, report only available usage, and follow up on the same provider session', async (t) => {
   const { call, events } = await withFixture(t);
   for (const harness of ['Codex', 'agy', 'OpenCode']) {

@@ -792,7 +792,7 @@ test('a subscription without rate-limit figures holds the none status and shows 
   assert.doesNotMatch(pane, /No allowance read yet\./);
 });
 
-describe('claude-accounts', { concurrency: 4 }, () => {
+describe('claude-accounts', () => {
 test('a rejected, unavailable, unsubscribed, or unrecognized allowance remains a failed read until manual refresh succeeds', async t => {
   const {main, call, log, store} = await fixture(t, true);
   const replies = [
