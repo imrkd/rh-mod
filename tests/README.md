@@ -16,7 +16,7 @@ node scripts/test-in-container.mjs claude plugin validate plugins/rh
 node scripts/test-in-container.mjs claude plugin test plugins/rh
 ```
 
-**Installed (`test:installed`)** checks the pane, delegated journeys, permissions, steering, native settings, and marketplace installation from a clean clone against the pinned binaries. Run them all concurrently (each in its own container, 4 at a time by default; override with `--concurrency N` or `RH_MOD_CONTAINER_CONCURRENCY`), or run any single suite:
+**Installed (`test:installed`)** checks the pane, delegated journeys, permissions, steering, native settings, and marketplace installation from a clean clone against the pinned binaries. Run them all, one after another, each in its own container, or run any single suite:
 
 ```sh
 node scripts/test-in-container.mjs --installed

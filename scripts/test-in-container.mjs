@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs a test command in a fresh container that is removed when it ends.
 //   node scripts/test-in-container.mjs node --test tests/agents.test.mjs
-//   node scripts/test-in-container.mjs --installed [--concurrency 4] [--verbose] [suite ...]
+//   node scripts/test-in-container.mjs --installed [--verbose] [suite ...]
 // The checkout is mounted read-only and copied inside, so a test cannot change it. Files a
 // run writes to /out appear in the directory named by --out. The run has no network.
 import { spawn, spawnSync } from 'node:child_process';
@@ -10,7 +10,6 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Ordered longest-first so parallel runs finish without a long tail.
 const installedSuites = [
   'installed-permission',
   'claude-handoff',
@@ -32,7 +31,7 @@ let out = '';
 if (args[0] === '--out') { out = resolve(args[1] || ''); args.splice(0, 2); }
 if (!args.length) {
   console.error('Usage: node scripts/test-in-container.mjs [--out <directory>] <command> [arguments]');
-  console.error('       node scripts/test-in-container.mjs --installed [--concurrency <n>] [--verbose] [suite ...]');
+  console.error('       node scripts/test-in-container.mjs --installed [--verbose] [suite ...]');
   process.exit(2);
 }
 const docker = (argv, options = {}) => spawnSync('docker', argv, { cwd: root, stdio: 'inherit', ...options });
@@ -71,20 +70,11 @@ const baseRunArgs = ['run', '--rm', '--network', 'none', '--security-opt', 'secc
 
 if (args[0] === '--installed') {
   const rest = args.slice(1);
-  let concurrency = Number(process.env.RH_MOD_CONTAINER_CONCURRENCY || 4);
   let verbose = false;
   const selected = [];
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
     if (token === '--verbose' || token === '-v') { verbose = true; continue; }
-    if (token === '--concurrency' || token === '-j') {
-      concurrency = Number(rest[++i]);
-      continue;
-    }
-    if (token.startsWith('--concurrency=')) {
-      concurrency = Number(token.slice('--concurrency='.length));
-      continue;
-    }
     const name = token.replace(/^tests\//, '').replace(/\.mjs$/, '');
     if (!installedSuites.includes(name)) {
       console.error(`Unknown installed suite: ${token}`);
@@ -95,11 +85,9 @@ if (args[0] === '--installed') {
   }
   const suites = selected.length ? selected : installedSuites;
   const width = Math.max(...suites.map((s) => s.length));
-  const limit = Math.max(1, Math.min(suites.length, Number.isFinite(concurrency) && concurrency > 0 ? Math.floor(concurrency) : 4));
   const startedAt = Date.now();
   const active = new Set();
   const results = [];
-  let cursor = 0;
 
   const stopChildren = () => {
     for (const child of active) {
@@ -139,13 +127,7 @@ if (args[0] === '--installed') {
     });
   });
 
-  console.log(`Running ${suites.length} installed suites across up to ${limit} parallel containers...`);
-  await Promise.all(Array.from({ length: limit }, async () => {
-    while (cursor < suites.length) {
-      const suite = suites[cursor++];
-      await runSuite(suite);
-    }
-  }));
+  for (const suite of suites) await runSuite(suite);
 
   const failures = results.filter((r) => r.code !== 0);
   for (const failure of failures) {

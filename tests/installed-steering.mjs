@@ -65,7 +65,7 @@ export async function check(harness, cliRules = false) {
 async function main() {
   const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(MODELS);
   const runs = names.flatMap((name) => (name === 'agy' ? [[name, false], [name, true]] : [[name, false]]));
-  await Promise.all(runs.map(([name, cliRules]) => check(name, cliRules)));
+  for (const [name, cliRules] of runs) await check(name, cliRules);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

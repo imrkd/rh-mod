@@ -545,11 +545,7 @@ async function main() {
     });
   };
   try {
-    if (capture || names.length === 1) {
-      for (const harness of names) await runHarness(harness);
-    } else {
-      await Promise.all(names.map(runHarness));
-    }
+    for (const harness of names) await runHarness(harness);
   } finally {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }

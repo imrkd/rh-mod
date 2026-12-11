@@ -164,7 +164,7 @@ async function main() {
       console.error(`${USAGE}\ninstalled-clis.mjs: error: ${name} is unavailable. Install the CLI or name the harnesses to exercise.`);
       process.exit(2);
     }
-  await Promise.all(names.map(async (name) => {
+  for (const name of names) {
     const temp = mkdtempSync(join(tmpdir(), `rh-mod-native-${name}-`));
     try {
       await localModels(temp, { audit: true }, async (repo, env) => {
@@ -214,7 +214,7 @@ async function main() {
     } finally {
       rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
     }
-  }));
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

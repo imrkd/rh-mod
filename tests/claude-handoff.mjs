@@ -946,9 +946,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
     }
   } else {
-    const concurrency = Math.max(1, Number(process.env.RH_MOD_HANDOFF_CONCURRENCY) || 4);
     const started = Date.now();
-    let cursor = 0;
     const failures = [];
     const runOne = async ([working, scenario]) => {
       const label = working ? `${scenario} (busy)` : scenario;
@@ -964,10 +962,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
       }
     };
-    await Promise.all(Array.from({ length: Math.min(concurrency, SCENARIOS.length) }, async () => {
-      while (cursor < SCENARIOS.length) await runOne(SCENARIOS[cursor++]);
-    }));
-    console.log(`claude-handoff: ${SCENARIOS.length - failures.length}/${SCENARIOS.length} passed in ${((Date.now() - started) / 1000).toFixed(1)}s (concurrency ${concurrency})`);
+    for (const scenario of SCENARIOS) await runOne(scenario);
+    console.log(`claude-handoff: ${SCENARIOS.length - failures.length}/${SCENARIOS.length} passed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
     if (failures.length) process.exit(1);
   }
 }
