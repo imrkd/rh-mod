@@ -2,7 +2,7 @@
 
 Run Codex, OpenCode, Antigravity, or another Claude account as background agents from inside Claude Code.
 
-<!-- screenshot: Claude Code desktop with a conversation delegating work to several harnesses, their native task rows running in the chat, and the /rh side pane open on the Agents tab beside it -->
+<!-- demo GIF: Claude Code desktop with a conversation delegating work to several harnesses, their native task rows running in the chat, and the /rh side pane open on the Agents tab beside it -->
 
 Ask Claude to hand off a code review, a second opinion, or a parallel edit—for example, "have Codex review this diff"—and keep working in the same chat. Each agent runs as a native background task and returns its answer and edits to the conversation that started it. rh-mod uses each tool's existing sign-in and configuration, runs no separate background service, and stops its agents when their chat ends.
 
