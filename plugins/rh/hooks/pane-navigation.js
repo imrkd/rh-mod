@@ -4,7 +4,7 @@ import { applyDisabledHarnesses, refreshAgentTypes } from './agent-types.js';
 import { harnessesSummary } from './harness-view.js';
 import { gateway } from './gateway.js';
 import { watchPermission } from './work-returns.js';
-import { managePermissions, askPermission } from './permissions.js';
+import { askPermission } from './permissions.js';
 import { S, redraw, PANE, setNotice } from './state.js';
 import {
   applyDisabledCatalog, cancelAllowanceCheck, catalogFor, currentDirectory,
@@ -231,11 +231,8 @@ export async function openSecretAnswerPane($, session, agentId, question) {
     await loadAgent($, agentId, 'answer').catch(() => {});
     return true;
   }
-  $.ui.toast('An agent needs a secret answer. Open /rh agents to answer in the pane.');
+  $.ui.toast('An agent needs a secret answer. Open the /rh Agents pane to answer.');
   return false;
-}
-export function permissionControls($, harness) {
-  return managePermissions($, (session, request, id) => watchPermission($, session, request, id), harness);
 }
 // Bring an agent's pending permission request up in the chat that assigned it.
 export async function reviewPermission($, agentId) {

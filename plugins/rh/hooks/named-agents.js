@@ -1,11 +1,8 @@
-import { canonicalHarnessName, claudeEfforts, effortLevels, agentModelDisplayName } from '../models.js';
+import { canonicalHarnessName, claudeEfforts, effortLevels } from '../models.js';
 import { accountTarget, disabledMessage, harnessTarget, routeTarget } from '../disabled-harnesses.js';
 import { modelTypeNames, refreshNamedAgentTypes } from './agent-types.js';
-import { commands } from './command-menu.js';
 import { gateway } from './gateway.js';
 import { effortSupported, modelEffortChoices, namedAgentName, namedAgentRouteModel, namedAgentSnapshot, writeNamedAgents } from './named-agent-store.js';
-
-const reservedCommands = new Set(commands.map(([command]) => command).filter(Boolean));
 
 function present(snapshot, inventory) {
   const models = inventory.models || [];
@@ -46,29 +43,9 @@ export async function readNamedAgents($) {
   return present(snapshot, inventory);
 }
 
-export function namedAgentDetail(row) {
-  return [
-    row.account,
-    agentModelDisplayName(row.model),
-    row.effort + ' effort',
-    row.disabled ? 'Disabled' : row.signedOut ? 'Signed out' : !row.available ? 'Unavailable' : row.invalidEffort && 'Effort not offered — edit to fix',
-  ].filter(Boolean).join(' · ');
-}
-
-export function namedRoute(row) {
-  if (row.disabled) throw Error(disabledMessage(row.account));
-  if (row.signedOut) throw Error(row.signedOut);
-  if (!row.available) throw Error('Named agent “' + row.name + '” is unavailable. Check Settings for its route.');
-  if (row.invalidEffort) throw Error('Named agent “' + row.name + '” uses “' + row.effort + '” effort, which ' + agentModelDisplayName(row.model) + ' does not offer. Edit it in Settings.');
-  return {harness:row.account, model:row.model, adapter:row.profileId ? 'Claude' : row.account,
-    ...(row.profileId ? {profileId:row.profileId} : {}), exactModel:true,
-    effort:row.effort === 'default' ? '' : row.effort};
-}
-
 export async function saveNamedAgent($, input, prior, forceVersion) {
   const name = namedAgentName(input.name);
   if (!name || name.length > 64) throw Error('Choose a name of 1–64 letters, digits or hyphens.');
-  if (reservedCommands.has(name)) throw Error('“' + name + '” is a /rh command. Choose another name.');
   const [snapshot, inventory] = await Promise.all([namedAgentSnapshot($), gateway($, 'agent-models', {})]);
   if (prior && snapshot.version !== forceVersion)
     throw Error('Named agents changed in another session. Reopen Settings and try again.');

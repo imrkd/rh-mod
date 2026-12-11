@@ -45,6 +45,8 @@ test('Claude receives an agent question via Monitor context, never as a user mes
     });
     if (op === 'catalog')
       return result({ harnesses: [{ name: 'Codex', found: true }] });
+    if (op === 'list-models')
+      return result({ models: [{ harness: 'Codex', model: 'test' }] });
     if (op === 'start') return result([agent]);
     if (op === 'completion')
       return result(claimed ? null : { requestId: body.requests[0], question });
@@ -66,8 +68,14 @@ test('Claude receives an agent question via Monitor context, never as a user mes
     }
     return result([]);
   });
-  const launched = await $.command.run({command: 'rh', args: 'ask codex test :: Read the assignment'});
-  expect(launched.text).toContain(agent.id);
+  const launched = await $.tool.call({
+    tool: 'mcp__rh__launch_unlisted_agent',
+    harness: 'Codex',
+    model: 'test',
+    description: 'Read the assignment',
+    prompt: 'Read the assignment',
+  });
+  expect(launched.result).toContain(agent.id);
   await clock.advance(5500);
   // No user message may carry agent-written question text.
   expect(appended.filter(m => m.type === 'user')).toEqual([]);

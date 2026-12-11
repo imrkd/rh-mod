@@ -141,6 +141,7 @@ async function checkSession() {
   const injection = `
   const testAt = history.findLastIndex(m => m.role === 'user' && blocks(m).some(b => b.type === 'text' &&
     (b.text.includes('PUBLIC_INSTALL_CHECK_TOOLS') || b.text.includes('PUBLIC_INSTALL_NAME_AGENT') ||
+      b.text.includes('PUBLIC_INSTALL_RUN_NAMED_AGENT') ||
       b.text.includes('Have glm review the export API in the background.'))));
   if (testAt >= 0 && text(history[testAt]).includes('PUBLIC_INSTALL_CHECK_TOOLS')) {
     const turnCalls = history.slice(testAt + 1).flatMap(m => blocks(m).filter(b => b.type === 'tool_use'));
@@ -158,6 +159,13 @@ async function checkSession() {
     if (!turnCalls.some(c => c.name === 'mcp__rh__create_named_agent'))
       return request('create_named_agent', {name:'Release check', harness:'OpenCode', model:'zai/glm-5.3', effort:'default'});
     return reply('PUBLIC_INSTALL_NAMED_AGENT_DONE');
+  }
+  if (testAt >= 0 && text(history[testAt]).includes('PUBLIC_INSTALL_RUN_NAMED_AGENT')) {
+    const turnCalls = history.slice(testAt + 1).flatMap(m => blocks(m).filter(b => b.type === 'tool_use'));
+    if (!turnCalls.some(c => c.name === 'Agent' && c.input?.subagent_type === 'rh:release-check'))
+      return { type: 'tool_use', id: 'toolu_' + randomUUID().replaceAll('-', ''), name: 'Agent',
+        input: { subagent_type: 'rh:release-check', prompt: 'Verify the release fixture', description: 'Verify release fixture' } };
+    return reply('PUBLIC_INSTALL_NAMED_RUN_DONE');
   }
 `;
   const model = join(base, 'demo-model' + '.mjs'), port = join(base, 'model-port');
@@ -261,13 +269,13 @@ async function checkSession() {
       'The named agent was not registered: ' + JSON.stringify(created));
     await diagnostic(() => terminal.until(() => readFileSync(debug, 'utf8').includes('rh:release-check listed'),
       'the named agent type in the installed registry'));
-    terminal.write('/rh ask release-check Verify the release fixture');
+    terminal.write('PUBLIC_INSTALL_RUN_NAMED_AGENT');
     await wait(200);
     terminal.write('\r');
     await diagnostic(() => terminal.until(() => lines(env.RH_MOD_TEST_LOG).some(call => call.harness === 'OpenCode' &&
       call.method === 'session/prompt' && JSON.stringify(call.params).includes('Verify the release fixture')),
       'the named agent assignment', 60000));
-    console.log('PASS · Claude created rh:release-check and /rh ask started it on OpenCode.');
+    console.log('PASS · Claude created rh:release-check and Agent started it on OpenCode.');
   } finally {
     if (terminal) await terminal.close();
     if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM');

@@ -96,8 +96,6 @@ test('connect an account from Harnesses and reuse its named agent after renaming
   await pane.press({ key: 'claude-connect' });
   expect(profiles).toHaveLength(1);
   expect(profiles[0].state).toBe('ready');
-  // The typed command names the account as one word.
-  await $.command.run({ command: 'rh', args: 'ask work-claude opus :: on high Review this' });
   await $.tool.call({
     tool: 'mcp__rh__create_named_agent',
     name: 'Opus reviewer',
@@ -109,17 +107,6 @@ test('connect an account from Harnesses and reuse its named agent after renaming
   await pane.press({ key: 'profile-work-id' });
   await pane.input({ key: 'claude-name', text: 'Studio', kind: 'submit' });
   expect(profiles[0].name).toBe('Studio');
-  await $.command.run({ command: 'rh', args: 'ask opus-reviewer Review this' });
-  expect(launches).toHaveLength(2);
-  for (const launch of launches) {
-    expect(launch.session).toBe(session);
-    expect(launch.route).toMatchObject({
-      profileId: 'work-id',
-      adapter: 'Claude',
-      model: 'opus',
-      effort: 'high',
-    });
-  }
   await pane.unmount();
 });
 

@@ -97,8 +97,15 @@ function chatScreen(terminal) {
     await pump(180);
   };
 
-  const followUp = async (id, message) => {
-    await say('/rh agents ' + id.slice(0, 8));
+  const followUp = async (_id, message) => {
+    await say('/rh');
+    await until('Harnesses pane', async () => (await display()).includes('Other harnesses'));
+    await pump(400);
+    terminal.write('\x1b[C');
+    await pump(250);
+    terminal.write('\r');
+    await until('Permission fixture in Agents', async () => (await display()).includes('Permission fixture'));
+    await click('Permission fixture', 1);
     const input = 'Follow up:';
     await click(input, input.length + 2);
     await say(message);
@@ -106,19 +113,26 @@ function chatScreen(terminal) {
     await click('✕');
   };
 
-  return { display, pump, until, say, choose, followUp, write: (text) => terminal.write(text) };
+  return { display, pump, until, say, choose, click, followUp, write: (text) => terminal.write(text) };
 }
 
 // Open a new Claude chat in the project, call `use(ui, session)`, and close the chat afterwards.
-export async function chat(repo, env, { permissionMode = null } = {}, use) {
+export async function chat(repo, env, { permissionMode = null, waitType = null } = {}, use) {
   const session = randomUUID();
-  const modeArgs = permissionMode ? ['--permission-mode', permissionMode] : [];
-  const terminal = openTerminal(which('claude', env.PATH), ['--session-id', session, ...modeArgs],
-    { cwd: repo, env, cols: COLS, rows: ROWS });
+  const debug = join(env.TMPDIR || tmpdir(), 'claude-perm-' + session + '.log');
+  const modeArgs = ['--permission-mode', permissionMode || 'acceptEdits'];
+  const terminal = openTerminal(which('claude', env.PATH), [
+    '--session-id', session, '--allowedTools', 'Agent,mcp__rh__launch_unlisted_agent,ToolSearch', '--debug-file', debug, ...modeArgs,
+  ], { cwd: repo, env, cols: COLS, rows: ROWS });
   const ui = chatScreen(terminal);
   try {
     await ui.until('Claude startup', async () => (await ui.display()).includes('Claude Code'));
-    await ui.pump(600);
+    if (waitType) {
+      await ui.until('registered ' + waitType, async () =>
+        existsSync(debug) && readFileSync(debug, 'utf8').includes('rh:' + waitType + ' listed'));
+    } else {
+      await ui.pump(600);
+    }
     return await use(ui, session);
   } finally {
     await terminal.kill('SIGHUP');
@@ -131,12 +145,19 @@ export async function configure(base, repo, env) {
   // checks. Only subscription identification and model transport use local fixtures.
   const binary = which('claude');
   const bins = join(base, 'bin');
+  const workProfile = join(base, 'work-claude');
   mkdirSync(bins);
+  mkdirSync(workProfile);
   const shim = join(bins, 'claude');
   const identity = { authMethod: 'claude.ai', loggedIn: true, email: 'owner@fixture.invalid', orgId: 'local' };
+  const workIdentity = { authMethod: 'claude.ai', loggedIn: true, email: 'work@fixture.invalid', orgId: 'work' };
   writeFileSync(shim, `#!/bin/sh
 if [ "$#" -eq 3 ] && [ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --json ]; then
-  printf '%s\\n' ${shellQuote(JSON.stringify(identity))}
+  if [ "$CLAUDE_CONFIG_DIR" = ${shellQuote(workProfile)} ]; then
+    printf '%s\\n' ${shellQuote(JSON.stringify(workIdentity))}
+  else
+    printf '%s\\n' ${shellQuote(JSON.stringify(identity))}
+  fi
   exit 0
 fi
 for argument in "$@"; do
@@ -157,6 +178,10 @@ exec ${shellQuote(binary)} "$@"
   const installedPlugin = JSON.parse(installedList.stdout).find((entry) => entry.id === 'rh@rh-mod');
   assert.ok(installedPlugin?.installPath, 'Installed rh@rh-mod plugin not found');
   useGateway(join(installedPlugin.installPath, 'gateway/agents.mjs'));
+  const added = await command(repo, env, 'claude-account', {
+    action: 'add', name: 'Work Claude', directory: workProfile, session: randomUUID(),
+  });
+  assert.ok(added.added, inspect(added));
   const claude = join(repo, '.claude/settings.json');
   mkdirSync(dirname(claude), { recursive: true });
   writeFileSync(claude, JSON.stringify({ permissions: { ask: ['Read'] } }));
@@ -237,8 +262,8 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
   const call = (op, fields = {}) => command(repo, env, op, fields);
   const guides = dirname(target);
 
-  const effort = harness === 'agy' ? 'on high ' : '';
-  const assign = `/rh ask ${harness} ${MODELS[harness]} :: ${effort}fixture:permission-reads:${harness}`;
+  const waitType = { Claude: 'work-claude-sonnet', Codex: 'sol', agy: 'neon', OpenCode: 'sol' }[harness];
+  const assign = `Run permission fixture ${harness}: fixture:permission-reads:${harness}`;
 
   const antigravityModelCalls = () => {
     const audit = env.RH_MOD_FIXTURE_AUDIT;
@@ -251,7 +276,7 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
   const assignment = async (choices, { denied = false, nativeError = null, standingDenial = false, nativeAllow = false, reopen = false } = {}) => {
     const expected = writeGuides(guides);
     let startingCalls = harness === 'agy' ? antigravityModelCalls() : 0;
-    await chat(repo, env, { permissionMode: reopen ? 'default' : null }, async (ui, session) => {
+    await chat(repo, env, { permissionMode: reopen ? 'default' : null, waitType }, async (ui, session) => {
       const existing = new Set((await call('list')).map((agent) => agent.id));
       await ui.say(assign);
       const accepted = new Set();
@@ -461,16 +486,15 @@ async function exercise(repo, env, harness, target, capture, followupOnly = fals
     }
   }
   await chat(repo, env, {}, async (ui, session) => {
-    await ui.say('/rh permissions ' + harness);
-    await ui.until('permission settings', async () => {
-      const shown = await ui.display();
-      return shown.includes('Revoke standing approval') && shown.includes('Enter to select');
-    });
-    await ui.choose('Revoke standing approval');
-    const revoked = async () => {
-      if ((await ui.display()).includes('Submit answers')) ui.write('\r');
-      return !(await call('permissions', { session })).grants.some((grant) => grant.adapter === harness);
-    };
+    await ui.say('/rh');
+    await ui.until('Harnesses pane', async () => (await ui.display()).includes('Other harnesses'));
+    await ui.pump(400);
+    ui.write('\x1b[D');
+    await ui.pump(250);
+    ui.write('\r');
+    await ui.until('standing permission revoke link', async () => (await ui.display()).includes('Revoke ›'));
+    await ui.click('Revoke ›', 1);
+    const revoked = async () => !(await call('permissions', { session })).grants.some((grant) => grant.adapter === harness);
     await ui.until('project grant revoked', revoked);
   });
   if (harness === 'agy') {

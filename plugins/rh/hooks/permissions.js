@@ -1,4 +1,4 @@
-import { canonicalHarnessName, harnessDisplayName } from '../models.js';
+import { harnessDisplayName } from '../models.js';
 import { gateway } from './gateway.js';
 
 const ACTION_LIMIT = 6000;
@@ -46,10 +46,6 @@ export function askPermission($, session, requestId, permission, { automatic = f
   return answer;
 }
 
-function destination(permission) {
-  return [...new Set([harnessDisplayName(permission.adapter),permission.label].filter(Boolean))].join(' · ');
-}
-
 function agentName(permission) {
   return [...new Set([permission.agent, permission.adapter].map(harnessDisplayName).filter(Boolean))].join(' · ');
 }
@@ -72,11 +68,6 @@ async function askChoice($, title, options) {
   } catch {
     // Dismissing Claude's dialog leaves the request or approval in place.
   }
-}
-
-export function permissionHandle(permission) {
-  const id = String(permission?.id || '');
-  return id.length <= 12 ? id : id.slice(0, 8);
 }
 
 export function permissionPrompt(permission) {
@@ -213,69 +204,4 @@ export async function askAgentQuestion($, agent, title) {
     throw error;
   }
   return { status: 'answered', answer: answer.trim() };
-}
-
-const directDecisions = new Map([
-  ['allow-once', { decision: 'allow', label: 'Allow once' }],
-  ['deny', { decision: 'deny', label: 'Deny' }],
-]);
-
-export async function decidePermissionById($, token, verb) {
-  const choice = directDecisions.get(String(verb || '').toLowerCase());
-  if (!choice) return 'Use /rh permissions <request-id> allow-once|deny.';
-  const session = await $.session.id();
-  const { pending = [] } = await gateway($, 'permissions', { session });
-  const needle = String(token || '').trim().toLowerCase();
-  const exact = pending.filter(p => p.id.toLowerCase() === needle || String(p.requestId || '').toLowerCase() === needle);
-  const matches = exact.length ? exact
-    : needle.length >= 4 ? pending.filter(p => p.id.toLowerCase().startsWith(needle)) : [];
-  if (!matches.length) return 'No pending permission matching ' + token + '. Run /rh permissions to see open requests.';
-  if (matches.length > 1) return 'More than one pending permission matches ' + token + '. Use a longer request ID.';
-  const p = matches[0];
-  const result = await gateway($, 'permission-answer', { session, id: p.id, requestId: p.requestId, decision: choice.decision });
-  if (!result.applied) return 'This agent request has already closed.';
-  return choice.label + ' · ' + agentName(p) + ' (' + p.agentId.slice(0, 8) + ').';
-}
-
-export async function managePermissions($, onPending, selected) {
-  const token = {};
-  activeMenus.add(token);
-  try {
-    const session = await $.session.id();
-    const {pending, grants} = await gateway($, 'permissions', {session});
-    if (await $.session.id() !== session) return 'Agent permissions';
-    const harness = canonicalHarnessName(selected)?.toLowerCase();
-    const matches = entry => !harness || entry.adapter.toLowerCase() === harness;
-    const entries = [
-      ...pending.filter(matches).map(requestEntry),
-      ...grants.filter(matches).map((grant, i) => ({
-        grant,
-        label: 'Approval ' + (i + 1) + ' · ' + destination(grant) + ' · ' + grant.project,
-      })),
-    ];
-    if (!entries.length) return 'No pending requests or standing approvals for ' +
-      (selected ? harnessDisplayName(canonicalHarnessName(selected)) + ' in this project.' : 'this project.');
-    const entry = await chooseEntry($, session, entries);
-    if (await $.session.id() !== session) return 'Agent permissions';
-    if (!entry) return 'No choice recorded; pending requests left unchanged.';
-    if (entry.request) {
-      const p = entry.request;
-      onPending(session, p.requestId, p.id);
-      const outcome = await askPermission($, session, p.requestId, p);
-      if (outcome?.status === 'applied')
-        return outcome.choice + ' · ' + agentName(p) + ' (' + p.agentId.slice(0, 8) + ').';
-      if (outcome?.status === 'closed') return 'This agent request has already closed.';
-      if (outcome?.status === 'unanswered') return 'No choice recorded; request left pending.';
-      return 'Agent permissions';
-    }
-    const grant = entry.grant;
-    const answer = await askChoice($, destination(grant) + '\n' + grant.project, ['Revoke standing approval', 'Keep approval']);
-    if (await $.session.id() !== session) return 'Agent permissions';
-    if (answer !== 'Revoke standing approval')
-      return answer === 'Keep approval' ? 'Standing approval kept.' : 'No choice recorded; standing approval kept.';
-    await gateway($, 'permissions', {session, revoke:grant.id});
-    return 'Standing approval revoked.';
-  } finally {
-    activeMenus.delete(token);
-  }
 }

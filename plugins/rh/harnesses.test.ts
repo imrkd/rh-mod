@@ -470,7 +470,7 @@ test('a Remote Control client is sent the allowances as one Markdown table', asy
     '|  | Resets | 2 available |  |',
     '| **OpenCode** | No allowance window. |  |  |',
     '',
-    '**Agents** · 1 active. `/rh agents` lists them.',
+    '**Agents** · 1 active.',
   ].join('\n'));
 });
 
@@ -607,11 +607,8 @@ test('Harnesses disables and enables harnesses and saved Claude accounts without
     // Disabling did not probe quota or list-models.
     expect(state.calls.slice(callsBeforeDisable).map(c => c.op)).toEqual(['set-harness-disabled']);
 
-    // /rh ask, named agent, and launch_unlisted_agent refuse Codex with one plain sentence.
+    // launch_unlisted_agent refuses Codex with one plain sentence.
     const expectedRefusal = 'Codex is disabled; enable it on the Harnesses tab.';
-    expect((await $.command.run({ command: 'rh', args: 'ask reviewer Review this' })).text).toBe(expectedRefusal);
-    expect((await $.command.run({ command: 'rh', args: 'ask Codex gpt-6.2-sol :: Review this' })).text).toBe(expectedRefusal);
-    expect((await $.command.run({ command: 'rh', args: 'ask Sol Review this' })).text).toBe(expectedRefusal);
     const unlisted = JSON.parse((await $.tool.call({
       tool: 'mcp__rh__launch_unlisted_agent', harness: 'Codex', model: 'gpt-6.2-sol', description: 'Check API', prompt: 'Review it',
     })).result);
@@ -631,8 +628,6 @@ test('Harnesses disables and enables harnesses and saved Claude accounts without
     await pane.press({ key: 'toggle-account-work' });
     expect((await pane.find({ type: 'Button', key: 'toggle-account-work' })).props.label).toBe('Enable');
     expect((await pane.find({ type: 'Button', key: 'profile-work' })).props.label).toBe('Work · Disabled');
-    expect((await $.command.run({ command: 'rh', args: 'ask Work sonnet :: Review this' })).text)
-      .toBe('Work is disabled; enable it on the Harnesses tab.');
 
     // Disable Spare (which needs sign-in) and open its account screen: offers Enable and Remove, never Check again or Sign in.
     await pane.press({ key: 'toggle-account-spare' });

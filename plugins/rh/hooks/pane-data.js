@@ -2,7 +2,6 @@ import { readHostSession, hostSnapshot } from './host-session.js';
 import { harnessesView, reportedCosts } from './harness-view.js';
 import { completionLabel } from '../models.js';
 import { outcomeText } from '../agent-status.js';
-import { usageSummary } from './usage-text.js';
 import { pending } from './run-reading.js';
 import { gateway, publishQuota, startAgentAssignment, UnknownAgentStart, withinStartBudget } from './gateway.js';
 import { watchReturn } from './work-returns.js';
@@ -420,10 +419,6 @@ export async function usageReading($, {run, scope = run ? 'run' : 'chat', deadli
     scope === 'chat' && readHost($),
   ]);
   return {stats, host:scope === 'chat' ? hostSnapshot() : undefined, scope};
-}
-export async function readUsageSummary($, run, {markdown = false, deadline} = {}) {
-  const {stats, host, scope} = await usageReading($, {run, deadline});
-  return usageSummary(stats, host, scope, {markdown, readings:S.usageSample.readings});
 }
 export const visibleUsageCosts = stats => reportedCosts(stats, S.usageSample.readings);
 export async function sessionAction($, op, body, deadline) {

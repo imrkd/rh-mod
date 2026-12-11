@@ -1,7 +1,7 @@
 import './support/container-only.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completeCommand, runCommand } from '../plugins/rh/hooks/commands.js';
+import { runCommand } from '../plugins/rh/hooks/commands.js';
 import { panePlaced } from '../plugins/rh/hooks/pane-navigation.js';
 import { paneClosed } from '../plugins/rh/hooks/session-hooks.js';
 import { S } from '../plugins/rh/hooks/state.js';
@@ -94,123 +94,44 @@ function fixture({surfaces = [], placed = false, forbidOpen = false, customAgent
   return {$,calls,agents,opens,asks,events,logs,clock};
 }
 
-test('bridge commands open the pane before fetching on Desktop and still return text; terminal-only stays untouched', async () => {
-  const {$,opens,asks,events} = fixture({surfaces:['desktop'], placed:true});
-  for (const args of ['agents', 'settings', '']) {
-    events.length = 0;
+test('bridge /rh opens the pane before fetching on Desktop and still returns text; terminal-only stays untouched', async () => {
+  for (const args of ['', 'agents', 'settings']) {
+    const {$,opens,events} = fixture({surfaces:['desktop'], placed:true});
     const result = await runCommand($, {args, origin:{kind:'bridge'}});
     assert.equal(events[0], 'ui.open');
     assert.equal(opens.at(-1).focus, true);
     assert.equal(result.isTextDisplayOnly, true);
-    assert.ok(result.text.length > 0);
+    assert.match(result.text, /Review export API/);
   }
-  const detail = await runCommand($, {args:'agents d7fc', origin:{kind:'bridge'}});
-  assert.equal(detail.isTextDisplayOnly, true);
-  assert.match(detail.text, /Drafted\./);
-  await runCommand($, {args:'permissions', origin:{kind:'bridge'}});
-  assert.ok(asks.length >= 1);
 
   const local = fixture({surfaces:['terminal'], placed:true});
   assert.deepEqual(await runCommand(local.$, {args:'', origin:{kind:'composer'}}), {});
   assert.equal(local.events[0], 'ui.open');
 });
 
-test('bridge commands stay display-only and leave a terminal-only host untouched', async () => {
-  const {$,calls} = fixture({surfaces:['terminal','mobile'], forbidOpen:true});
+test('bridge /rh stays display-only and leaves a terminal-only host untouched, with or without arguments', async () => {
+  const {$} = fixture({surfaces:['terminal','mobile'], forbidOpen:true});
   const command = async args => {
     const result = await runCommand($, {args,origin:{kind:'bridge'}});
     assert.equal(result.isTextDisplayOnly, true);
     return result.text;
   };
-  assert.match(await command(''), /Review export API/);
-  const listed = await command('agents');
-  assert.ok(listed.indexOf('Update the changelog') < listed.indexOf('Review export API'));
-  assert.match(listed, /Asks: Under 2\.4 or 3\.0\?/);
-  assert.match(listed, /a34f1/);
-  assert.match(listed, /Done · 2 edited files/);
-  assert.doesNotMatch(listed, /not landed|worktree|branch/i);
-  assert.match(await command('agents d7fc'), /Drafted\./);
-  assert.match(await command('usage'), /Usage · Agents · This chat/);
-  assert.match(await command('settings'), /Open Settings on the host Claude Code/);
-  assert.match(await command('permissions'), /Allow once/);
-  const helpText = await command('help');
-  assert.match(helpText, /\/rh stop <handle>/);
-  assert.doesNotMatch(helpText, /list harnesses/i);
-  assert.match(helpText, /Open Harnesses or check active agents/);
-  assert.match(await command('stop'), /\/rh stop a34f1/);
-  assert.match(await command('stop a34f'), /ambiguous/);
-  assert.equal(await command('stop a34f1'), 'Stopping Review export API (a34f1).');
-  assert.deepEqual(calls.find(call => call.op === 'stop').body, {agentId:'a34f1111',expectedTurn:13,session:'text-chat'});
-  for (const cmd of ['harnesses','home','project','accounts','setup','spend','stats','status','summary','clear-history','controls','?','reply','discard','sol'])
-    assert.equal(await command(cmd), 'Unknown command "' + cmd + '". /rh help lists the commands.');
+  const bare = await command('');
+  assert.match(bare, /Review export API/);
+  assert.match(bare, /Under 2\.4 or 3\.0\?/);
+  assert.doesNotMatch(bare, /Draft the release note/);
+  for (const args of ['agents', 'usage', 'permissions', 'stop', 'ask codex test', 'settings', 'help', 'anything'])
+    assert.equal(await command(args), bare);
 });
 
-test('stop completion matches case-insensitively and suggests only pending agents, waiting first', async () => {
-  const {$} = fixture();
-  const at = async token => {
-    const prefix = '/rh stop ', text = prefix + token;
-    const result = await completeCommand($,{text,token,start:prefix.length,cursor:text.length},async () => ({suggestions:[]}));
-    return result.suggestions;
-  };
-  const [waiting, running] = await at('CoDeX');
-  assert.deepEqual([waiting.text,running.text], ['a34f2','a34f1']);
-  assert.match(running.label,/Review export API/);
-  assert.match(running.description,/Codex · GPT-6\.2-Sol · Running npm test/);
-  assert.deepEqual(await at('a34f1'), []);
-  assert.deepEqual(await at('Draft'), []);
-  assert.deepEqual(await at(''), []);
-  $.process.run = async () => { throw Error('offline'); };
-  assert.deepEqual(await at('c'), []);
-});
-
-test('/rh ask completion omits named agents with unsupported effort', async () => {
-  const {$} = fixture();
-  const saved = [
-    { name: 'good-agent', harness: 'Codex', model: 'gpt-6.2-sol', effort: 'high' },
-    { name: 'bad-agent', harness: 'Codex', model: 'gpt-6.2-sol', effort: 'xhigh' },
-  ];
-  $.store.get = async () => ({ value: saved, version: 1 });
-  const origRun = $.process.run;
-  $.process.run = async (argv, init) => {
-    if (argv.at(-1) === 'agent-models')
-      return { exitCode: 0, stdout: JSON.stringify({ models: [{ harness: 'Codex', model: 'gpt-6.2-sol', efforts: ['low', 'high'] }] }), stderr: '' };
-    return origRun(argv, init);
-  };
-  const prefix = '/rh ask ', text = prefix;
-  const result = await completeCommand($, { text, token: '', start: prefix.length, cursor: text.length }, async () => ({ suggestions: [] }));
-  const names = result.suggestions.map(s => s.text);
-  assert.ok(names.includes('good-agent'), 'supported named agent is suggested');
-  assert.equal(names.includes('bad-agent'), false, 'unsupported effort named agent is omitted');
-});
-
-test('a local session with no surfaces receives plain, display-only replies', async () => {
+test('a local session with no surfaces receives plain, display-only status text for /rh', async () => {
   const {$} = fixture();
   $.session.surfaces = async () => [];
-  for (const [args, copy] of [
-    ['', /Codex/], ['agents', /Review export API.*a34f1/], ['usage', /Usage · Agents · This chat/],
-    ['permissions', /Pending permissions/], ['settings', /Named agents/], ['help', /\/rh help ·/],
-    ['stop', /\/rh stop a34f1/],
-  ]) {
+  for (const args of ['', 'agents', 'help']) {
     const result = await runCommand($, {args});
     assert.equal(result.isTextDisplayOnly, true);
-    assert.match(result.text, copy);
+    assert.match(result.text, /Review export API/);
     assert.doesNotMatch(result.text, /\| ---/);
-  }
-});
-
-test('/rh ask parses multi-word named models without leaving model tokens in the task', async () => {
-  for (const [args, expectedModel, expectedEffort, expectedMessage] of [
-    ['ask glm 5.3 Review the API', 'glm-5.3', '', 'Review the API'],
-    ['ask gemini 4 neon Check the docs', 'gemini-4-neon', '', 'Check the docs'],
-    ['ask astra 6.2 on high Check the docs', 'gpt-6.2-astra', 'high', 'Check the docs'],
-  ]) {
-    const {$,calls} = fixture();
-    await runCommand($, {args});
-    const started = calls.find(call => call.op === 'start');
-    assert.ok(started, args + ' should start an agent');
-    assert.equal(started.body.route.model, expectedModel);
-    assert.equal(started.body.route.effort, expectedEffort);
-    assert.equal(started.body.message, expectedMessage);
   }
 });
 
@@ -333,16 +254,6 @@ test('local composer no-surface /rh falls back to transcript text after a delay,
   assert.equal(transcriptLogs(unattached).length, 1);
   assert.match(transcriptLogs(unattached)[0].text, /Review export API/);
 
-  // /rh agents and /rh settings also fall back if no surface attaches.
-  for (const [args, expectText] of [['agents', /Review export API/], ['settings', /Named agents/]]) {
-    const f = fixture({surfaces:[], placed:false});
-    assert.deepEqual(await runCommand(f.$, {args, origin:{kind:'composer'}}), {});
-    assert.equal(f.clock.pending(), 1);
-    await f.clock.advance(3000);
-    assert.equal(transcriptLogs(f).length, 1);
-    assert.match(transcriptLogs(f)[0].text, expectText);
-  }
-
   // Pane draws before timeout: timer is cleared and no fallback text is logged.
   const attached = fixture({surfaces:[], placed:false});
   assert.deepEqual(await runCommand(attached.$, {args:'', origin:{kind:'composer'}}), {});
@@ -362,37 +273,6 @@ test('local composer no-surface /rh falls back to transcript text after a delay,
   assert.equal(transcriptLogs(closed).length, 0);
 });
 
-test('/rh stop accepts the short handle printed by remote /rh when a finished agent shares its prefix', async () => {
-  const route = {harness:'Codex',adapter:'Codex',model:'gpt-6.2-sol',inSession:true};
-  const finished = {...route,id:'a34f1111',brief:'Earlier task',state:'done',created:1};
-  const running = {...route,id:'a34f2222',brief:'Current task',state:'running',activity:'Running tests',turnId:7,created:2};
-  const {$,calls} = fixture({
-    surfaces:['terminal'],
-    forbidOpen:true,
-    customAgents:[finished, running],
-  });
-  const summary = await runCommand($, {args:'', origin:{kind:'bridge'}});
-  const match = summary.text.match(/\/rh stop ([0-9a-f]+)/i);
-  assert.ok(match, 'remote summary should print a stop command');
-  assert.equal(match[1], 'a34f');
-  const stopped = await runCommand($, {args:'stop ' + match[1], origin:{kind:'bridge'}});
-  assert.doesNotMatch(stopped.text, /ambiguous/);
-  assert.match(stopped.text, /Stopping Current task/);
-  assert.deepEqual(calls.find(c => c.op === 'stop')?.body, {agentId:'a34f2222',expectedTurn:7,session:'text-chat'});
-
-  // A finished agent can still be queried by a unique handle, and two matching finished agents remain ambiguous.
-  const onlyDone = fixture({
-    surfaces:['terminal'],
-    forbidOpen:true,
-    customAgents:[
-      {...route,id:'d7fc1111',brief:'First done',state:'done',created:1},
-      {...route,id:'d7fc2222',brief:'Second done',state:'done',created:2},
-    ],
-  });
-  assert.match((await runCommand(onlyDone.$, {args:'stop d7fc', origin:{kind:'bridge'}})).text, /ambiguous/);
-  assert.match((await runCommand(onlyDone.$, {args:'stop d7fc1', origin:{kind:'bridge'}})).text, /First done.*Done\./);
-});
-
 test('bridged /rh skips secret questions instead of prompting or echoing answers in chat', async () => {
   const route = {harness:'Codex',adapter:'Codex',model:'gpt-6.2-sol',inSession:true};
   const secretAgent = {
@@ -405,6 +285,6 @@ test('bridged /rh skips secret questions instead of prompting or echoing answers
   const result = await runCommand($, {args:'', origin:{kind:'bridge'}});
   assert.equal(asks.length, 0, 'never opens a chat chooser for a secret question');
   assert.match(result.text, /Waiting for a secret answer/i);
-  assert.match(result.text, /\/rh agents/);
+  assert.match(result.text, /`\/rh` Agents pane/);
   assert.doesNotMatch(result.text, /Enter the API key|Reply in chat to answer/);
 });

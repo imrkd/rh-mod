@@ -69,15 +69,13 @@ export async function check(base, working = false, scenario = 'single') {
   const asking = ['question','question-card','question-stop'].includes(scenario);
   const legacyFollowUp = carrierFollowUps.has(scenario);
   const unlisted = scenario === 'launch-unlisted';
-  const typedAsk = scenario === 'typed-ask-carrier';
-  const carrier = legacyFollowUp || unlisted || typedAsk;
+  const carrier = legacyFollowUp || unlisted;
   const trialEnv = { PATH: process.env.PATH, TMPDIR: base };
   const trial = await prepareTrial(base);
   const profile = join(trial, 'home/.claude');
   const port = join(base, 'model-port'), audit = join(base, 'model-events.jsonl');
   const resumeReturn = join(base, 'resume-native-return');
   const carrierGate = join(base, 'finish-carrier');
-  const carrierPrompt = 'Review the export API. fixture:steps fixture:until=' + carrierGate;
   const nextCarrierPrompt = 'Check the other caller. fixture:steps fixture:until=' + carrierGate;
   const answerGate = scenario === 'worktree' ? join(base, 'resume-opencode-answer') : '';
   const caller = join(trial, 'reporting-api/caller.txt');
@@ -151,8 +149,7 @@ exit 7
       ...(['send-message','worktree-reopen'].includes(scenario) ? {CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES:'0'} : {}),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL:'1', DISABLE_AUTOUPDATER: '1',
     };
-    const prompt = monitorBusy ? '/rh ask glm 5.3 Review the export API.' :
-      PROMPT + (working ? ' Meanwhile, read caller.txt yourself.' : '');
+    const prompt = PROMPT + (working ? ' Meanwhile, read caller.txt yourself.' : '');
     if (sharedWorktree && scenario !== 'worktree') {
       writeFileSync(join(trial,'bin/git'), `#!/bin/sh
 case " $* " in
@@ -228,7 +225,7 @@ ${waiter}
       { cwd: join(trial, 'reporting-api'), env, cols: 150, rows: 46 });
     // Keep the saved turn in the same conversation, with the gateway receipt
     // the old path wrote but no native address. The application starts its next turn.
-    const seedSession = legacyFollowUp ? randomUUID() : undefined;
+    const seedSession = legacyFollowUp || monitorBusy ? randomUUID() : undefined;
     let savedAgent;
     if (seedSession) {
       [savedAgent] = JSON.parse(execFileSync(process.execPath,
@@ -323,6 +320,14 @@ ${waiter}
       await terminal.pump(90);
       terminal.write(`\x1b[<0;${target.x+1};${target.y+1}m`);
     };
+    const openAgentsTab = async () => {
+      await say('/rh');
+      await terminal.waitFor('Other harnesses');
+      await terminal.pump(400);
+      terminal.write('\x1b[C');
+      await terminal.pump(250);
+      terminal.write('\r');
+    };
     const fillPane = async (key,label,message) => {
       for (let attempt = 0; attempt < 5; attempt++) {
         // The pane can add the steps row just after the first frame.
@@ -385,10 +390,8 @@ ${waiter}
           .filter(name => name.endsWith('/subagents/agent-' + id + '.jsonl'))
           .map(name => readFileSync(join(profile,'projects',name),'utf8')).join('\n');
         if (legacyFollowUp) assert.deepEqual(nativeAddresses(),[]);
-        const launched = Date.now();
-        if (typedAsk) await say('/rh ask glm 5.3 ' + carrierPrompt);
         if (scenario === 'pane-reply-carrier') {
-          await say('/rh agents');
+          await openAgentsTab();
           await click('Start assignment');
           await terminal.waitFor('Message GLM 5.3');
           await fillPane('follow-up','Message GLM 5.3',nextCarrierPrompt);
@@ -406,24 +409,6 @@ ${waiter}
           {label:'real steps recorded on the live carrier transcript'});
         assert.equal(turns().at(-1).state,'running');
         assert.match(taskText(id),/fixture:steps/);
-        if (typedAsk) {
-          const loads = () => logText().match(/hooks module rh@rh-mod loaded/g)?.length ?? 0;
-          const starts = () => logText().match(/hooks module rh@rh-mod session\.start settled/g)?.length ?? 0;
-          const before = loads(), beforeStarts = starts();
-          // The engine keeps unchanged modules. Change only a fixture log so
-          // this reload really replaces the hook that held the live address.
-          const hook = join(ROOT,'plugins/rh/hooks/register.js');
-          const original = readFileSync(hook,'utf8');
-          undoReload = () => writeFileSync(hook,original);
-          writeFileSync(hook,original.replace('const started = startSession',
-            "await $.ui.log('Carrier reload fixture', {to:'debug'});\n    const started = startSession"));
-          await say('/reload-plugins');
-          await terminal.waitFor(view => loads() > before && starts() > beforeStarts && view.includes('Reloaded:'),
-            {label:'the installed hooks reloaded and restored the session'});
-          await captureAgentRow('carrier-reloaded',route,/\d+s/,title);
-          assert.deepEqual(nativeAddresses(),[address]);
-          await terminal.waitFor(() => Date.now() - launched > 34000,{label:'carrier past the progress-summary interval',timeoutMs:40000});
-        }
         if (unlisted) {
           const [opened] = readActivity(`SELECT json_extract(j.route,'$.workspace') AS isolation,
             json_extract(j.route,'$.model') AS model,json_extract(w.space,'$.cwd') AS cwd FROM agents j JOIN agent_worktrees w ON w.agent=j.id`);
@@ -468,30 +453,6 @@ ${waiter}
         assert.equal(received().length,2);
         assert.equal(received().filter(e => JSON.stringify(e.input).includes('<summary>Monitor event:')).length,1);
         assert.match(JSON.stringify(received().at(-1).input),new RegExp(`<task-id>${id}<`));
-        if (typedAsk) {
-          // Exercise the controls on initial carrier turns too. A stop or
-          // correction must address the current turn, not initiate a resume.
-          const controls = [
-            ['/rh ask Sol Correct this export check. fixture:steps keep waiting','Correct the native task.','done',/Applied Focus on the error path/],
-            ['/rh ask glm 5.3 Stop this export check. fixture:steps keep waiting','Stop the native task.','stopped',/reported: stopped/],
-          ];
-          for (const [start,action,outcome,answer] of controls) {
-            const prior = received().length, addresses = new Set(nativeAddresses().map(a => a.id));
-            const fresh = () => nativeAddresses().find(a => !addresses.has(a.id));
-            await say(start);
-            await terminal.waitFor(() => fresh() && turns().at(-1)?.state === 'running' && taskText(fresh().id).includes('Running npm test -- export'),
-              {label:'the first carrier turn has live steps and controls'});
-            assert.equal(fresh().viaMonitor,1);
-            const turnCount = turns().length;
-            await say(action + ' Task ' + fresh().id + '.');
-            await terminal.waitFor(() => turns().at(-1).state === outcome && received().length >= prior+1 && returnStates().every(s => s === 'submitted'),
-              {label:'the control completed the same turn and Monitor returned its result'});
-            assert.equal(turns().length,turnCount);
-            assert.equal(received().length,prior+1);
-            assert.match(textOf(received().at(-1)),answer);
-            assert.match(JSON.stringify(received().at(-1).input),/<summary>Monitor event:/);
-          }
-        }
         const all = noCarrierRequests();
         assert.ok(all.some(e => e.output.name === 'SendMessage' && e.output.input.to === id));
         assert.ok(all.some(e => e.output.name === 'TaskStop' && e.output.input.task_id === id));
@@ -502,19 +463,22 @@ ${waiter}
       if (monitorBusy) {
         await say('Run the foreground hold.');
         await terminal.waitFor(() => existsSync(resumeReturn + '.started'),{label:'the shell tool is actually running'});
-      }
-      await say(prompt);
-      const asked = Date.now();
-      if (monitorBusy) {
+        await openAgentsTab();
+        await click('Start assignment');
+        await terminal.waitFor('Message GLM 5.3');
+        await fillPane('follow-up','Message GLM 5.3','Review the export API.');
+        terminal.write('\x1b');
+        await terminal.waitFor(async () => !(await terminal.visible()).some(line => line.includes('‹ Agents')),
+          {label:'return focus from the Agent pane while the shell tool is held'});
         const disposition = () => {
           const db = activityDatabase();
-          try { return db.prepare('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL').get()?.state; }
+          try { return db.prepare('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL ORDER BY id DESC').get()?.state; }
           finally { db.close(); }
         };
-        await terminal.waitFor(() => nativeAddresses().length === 1 && turns()[0]?.state === 'running',
-          {label:'the shorthand starts a native task while the foreground tool is held'});
-        await captureAgentRow('carrier-busy','OpenCode · GLM 5.3',/\d+s/,'Review the export API');
-        await terminal.waitFor(() => turns()[0]?.state === 'done' && disposition() !== 'pending',
+        await terminal.waitFor(() => nativeAddresses().length === 1 && turns().at(-1)?.state === 'running',
+          {label:'the pane follow-up starts a native task while the foreground tool is held'});
+        await captureAgentRow('carrier-busy','OpenCode · GLM 5.3',/\d+s/,'Start assignment');
+        await terminal.waitFor(() => turns().at(-1)?.state === 'done' && disposition() !== 'pending',
           {label:'the result is offered while the shell tool is held'});
         await terminal.pump(6100);
         const whileBusy = disposition();
@@ -533,6 +497,8 @@ ${waiter}
         console.log('PASS · monitor-busy through a held foreground shell tool in the installed Claude binary.');
         return;
       }
+      await say(prompt);
+      const asked = Date.now();
       if (!working) {
         await terminal.waitFor(view => view.includes(initial) && launchRow.test(view),
           {label:'native Agent launch'});
@@ -712,7 +678,7 @@ ${waiter}
           writeFileSync(join(base,'tasks.txt'), await terminal.text());
           terminal.write('x');
         } else if (scenario === 'pane-stop') {
-          await say('/rh agents');
+          await openAgentsTab();
           await click('● Start assignment');
           await terminal.waitFor('‹ Agents');
           await terminal.waitFor('Tell GLM 5.3 what to change');
@@ -735,7 +701,7 @@ ${waiter}
             await restart('SIGHUP');
           }
           if (paneFollow) {
-            await say('/rh agents');
+            await openAgentsTab();
             await click('✓ Start assignment');
             await terminal.waitFor('Message GLM 5.3');
             writeFileSync(join(base,'agent-pane.txt'), await terminal.text());
@@ -755,7 +721,7 @@ ${waiter}
         }
         if (scenario === 'correction') await say('Correct the native task.');
         if (scenario === 'pane-steer') {
-          await say('/rh agents');
+          await openAgentsTab();
           await click('● Start assignment');
           await terminal.waitFor('Tell GPT-6.2-Sol what to change');
           await fillPane('steer-agent','Tell GPT-6.2-Sol what to change','Focus on the error path.');
@@ -1092,7 +1058,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       [false,'gateway-stop'],[false,'native-stop'],[false,'send-message'],[false,'correction'],[false,'long'],[false,'worktree'],
       [false,'saved-claude'],[false,'reopen-followup'],[false,'worktree-reopen'],[false,'native-ui-stop'],[false,'pane-followup'],
       [false,'permission'],[false,'question'],[false,'question-card'],[false,'question-stop'],[false,'question-secret'],
-      [false,'typed-ask-carrier'],[false,'pane-reply-carrier'],[false,'message-agent-carrier'],[false,'launch-unlisted'],
+      [false,'pane-reply-carrier'],[false,'message-agent-carrier'],[false,'launch-unlisted'],
       [false,'progress-retry'],[false,'reload-followup'],[false,'watchdog'],
       [false,'monitor-busy'],[false,'worktree-rh-first'],[false,'slow-worktree']]) {
       const directory = mkdtempSync(join(tmpdir(), 'rh-mod-claude-return-'));

@@ -157,10 +157,10 @@ async function exercise(repo, env, target, decision, { resumed = false, operatio
   const call = (op, fields = {}) => command(repo, env, op, fields);
 
   const label = `Antigravity ${operation} ${parse(target).name} ${resumed ? 'resumed' : 'new'} ${decision || 'native allow'}`;
-  const assign = message => `/rh ask agy ${MODELS.agy} :: on high ${message}`;
+  const assign = message => `Run permission fixture agy: ${message}`;
 
   await proposalModel(marker, functionCall, reply, (url, evidence) =>
-    chat(repo, { ...env, GOOGLE_GEMINI_BASE_URL: url }, {}, async (ui, session) => {
+    chat(repo, { ...env, GOOGLE_GEMINI_BASE_URL: url }, { waitType: 'neon' }, async (ui, session) => {
       const previous = new Set((await call('list')).map((agent) => agent.id));
       const started = async () => (await call('list')).filter((agent) => !previous.has(agent.id));
       const pendingRequests = async () => (await call('permissions', { session })).pending;
