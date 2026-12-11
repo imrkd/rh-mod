@@ -159,14 +159,6 @@ function parent(body) {
           prompt:'Review the export API. fixture:steps fixture:until=' + carrierGate,isolation:'worktree'})
       : toolUse('ToolSearch',{query:'select:mcp__rh__launch_unlisted_agent'});
   }
-  if (handoff === 'reopen-running' && (!result || recent?.name === 'ToolSearch')) {
-    const prompt = recent?.name === 'ToolSearch' ? history.filter(m => m.role === 'user').flatMap(blocks)
-      .findLast(b => b.type === 'text' && b.text.startsWith('Open the saved Agent pane.'))?.text || '' : words;
-    const open = prompt.match(/^Open the saved Agent pane\. Agent ([0-9a-f-]+)\./);
-    if (open) return body.tools.some(t => t.name === 'mcp__rh__open_view')
-      ? request('open_view',{view:'agents',agent_id:open[1]})
-      : toolUse('ToolSearch',{query:'select:mcp__rh__open_view'});
-  }
   if (['question','question-card','question-stop'].includes(handoff)) {
     const note = history.map(text).findLast(s => s.includes('An agent needs information.'));
     const question = note?.split('\n').map(decoded).find(value => value?.id && value?.questions);
@@ -376,14 +368,14 @@ function parent(body) {
     const type = alias || (agent.harness + '-' + agent.model).toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const fixture = {failed:'fixture:failed-agent',permission:'fixture:permission',question:'fixture:question',
       'question-card':'fixture:question-card','question-stop':'fixture:question','question-secret':'fixture:question-secret',
-      watchdog:'fixture:steps','worktree-crash':'fixture:steps'}[handoff];
+      watchdog:'fixture:steps'}[handoff];
     const sharedWorktree = ['worktree','worktree-rh-first','slow-worktree'].includes(handoff);
     const assignment = sharedWorktree ? 'Leave a note in your worktree.' : words;
     const launch = startAgent(['correction','question','question-card','question-stop','question-secret','pane-steer'].includes(handoff) ? 'sol' : handoff === 'saved-claude' ? 'work-claude-sonnet' : type, assignment + (fixture ? ' ' + fixture :
       ['gateway-stop','native-stop','native-ui-stop','pane-stop','discard-running','correction','pane-steer'].includes(handoff) ? ' keep waiting' : ''),
-      'Start assignment', {effort:agent.effort,worktree:sharedWorktree || ['worktree-reopen','worktree-crash','discard-running'].includes(handoff)});
+      'Start assignment', {effort:agent.effort,worktree:sharedWorktree || ['worktree-reopen','discard-running'].includes(handoff)});
     if (handoff === 'parallel') return [launch,startAgent('glm-5-3','Check the other caller in parallel.','Second assignment')];
-    if (['reload-followup','reopen-running'].includes(handoff)) return [
+    if (handoff === 'reload-followup') return [
       startAgent('sol','Review the export API. fixture:steps fixture:reload-witness keep waiting','Start assignment'),
       startAgent('sol','Check the second caller. fixture:steps keep waiting','Second live assignment'),
     ];

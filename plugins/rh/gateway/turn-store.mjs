@@ -86,9 +86,8 @@ export function getTurnCompletionSummary(db, turnId, receiptRoot) {
 
 export function listTurnHistory(db, agentId, { inRoot, agentRoot, session = '', offset = 0 }) {
   return db.prepare(`SELECT t.id AS turn_id,t.state,substr(t.input,1,160) AS assignment,
-    substr(t.reply,1,160) AS answer,s.model,s.milliseconds,g.revision FROM turns t
-    LEFT JOIN turn_gateway_revisions g ON g.turn_id=t.id
-    LEFT JOIN turn_silence s ON s.turn_id=t.id WHERE t.agent=? AND (? OR EXISTS (
+    substr(t.reply,1,160) AS answer,g.revision FROM turns t
+    LEFT JOIN turn_gateway_revisions g ON g.turn_id=t.id WHERE t.agent=? AND (? OR EXISTS (
       SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
       WHERE r.batch=t.batch AND r.root=? AND o.session=?)) ORDER BY t.id DESC LIMIT 21 OFFSET ?`)
     .all(agentId, Number(inRoot), agentRoot, session, offset);
@@ -126,16 +125,22 @@ export function requestStopTurn(db, turnId, at) {
   db.prepare("UPDATE turns SET state='stopped',ended=?,event=NULL WHERE id=? AND state IN ('queued')").run(at, turnId);
 }
 
+export function listActiveSessionTurns(db, root, session) {
+  return db.prepare(`SELECT DISTINCT t.id FROM turns t
+    JOIN agents j ON j.id=t.agent
+    JOIN receipts r ON r.root=j.root AND r.batch=t.batch
+    JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
+    WHERE o.session=? AND (j.root=? OR instr(j.root,?)=1)
+      AND t.state IN ('queued','running')`).all(session, root, descendantPrefix(root));
+}
+
 export function touchTurnHeartbeat(db, turnId, at) {
   db.prepare('UPDATE turns SET heartbeat=? WHERE id=?').run(at, turnId);
 }
 
-export function finishTurn(db, turnId, { state, error = null, at, model, longestSilenceMs }) {
-  const { changes } = db.prepare("UPDATE turns SET state=?,error=?,ended=?,event=NULL WHERE id=? AND (?<>'done' OR state='running')")
-    .run(state, error, at, turnId, state);
-  if (changes)
-    db.prepare('INSERT OR REPLACE INTO turn_silence VALUES(?,?,?)').run(turnId, model, longestSilenceMs);
-  return changes;
+export function finishTurn(db, turnId, { state, error = null, at }) {
+  return db.prepare("UPDATE turns SET state=?,error=?,ended=?,event=NULL WHERE id=? AND (?<>'done' OR state='running')")
+    .run(state, error, at, turnId, state).changes;
 }
 
 export function saveTurnReply(db, turnId, reply, usage) {
@@ -153,10 +158,6 @@ export function setTurnUsage(db, turnId, usage) {
 
 export function setTurnContext(db, turnId, context) {
   db.prepare('UPDATE turns SET context=? WHERE id=?').run(JSON.stringify(context), turnId);
-}
-
-export function getTurnSilence(db, turnId) {
-  return db.prepare('SELECT milliseconds FROM turn_silence WHERE turn_id=?').get(turnId);
 }
 
 export function getTurnGatewayRevision(db, turnId) {

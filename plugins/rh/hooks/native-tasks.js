@@ -1,7 +1,7 @@
 // In-memory native task registry, durable binding persistence and run lifecycle.
 import { gateway } from './gateway.js';
 import { redraw } from './state.js';
-import { forgetReturn, ownNativeReturn, restoreReturns } from './work-returns.js';
+import { forgetReturn, ownNativeReturn, watchReturn } from './work-returns.js';
 import { endStartWindow, observeUntil } from './agent-start-window.js';
 import { pending } from './run-reading.js';
 
@@ -28,10 +28,6 @@ export function matchesRun(run, result) {
 export async function logNative($, text) {
   try { await $.ui.log('rh-mod native: ' + text, {to:'debug'}); }
   catch { /* Debug output does not own the delivery. */ }
-}
-
-export function restoreSavedReturns($) {
-  void restoreReturns($).catch(error => logNative($, 'restore returns: ' + String(error?.message || error)));
 }
 
 export const agentForNativeTask = id => tasks.get(id)?.agent;
@@ -139,17 +135,17 @@ export async function nativeBinding($, nativeId, agentId, deadline = Date.now() 
 
 export async function restoreNativeTasks($) {
   const [session,root,roster] = await Promise.all([$.session.id(),$.session.root(),$.agent.list().catch(() => [])]);
-  if (!session || !root) return;
-  const visible = new Map(roster.map(info => [info.id,info]));
-  const bindings = await gateway($,'native-task',{action:'list',session,nativeIds:[...visible.keys()]},Date.now()+1500,root);
+  if (!session || !root || !roster.length) return;
+  const bindings = await gateway($,'native-task',{action:'list',session,nativeIds:roster.map(info => info.id)},Date.now()+1500,root);
   if (await $.session.id() !== session) return;
   for (const binding of bindings) {
-    const info = visible.get(binding.nativeId);
-    restoreTask($,{...binding,session,root},false,info?.taskStatus === 'running');
+    restoreTask($,{...binding,session,root},false);
+    if (pending(binding.state) && binding.requestId)
+      watchReturn($, session, binding.requestId, [{ state: binding.state }], true);
   }
 }
 
-export function restoreTask($, binding, forReportOrStep = false, liveRelay = false) {
+export function restoreTask($, binding, forReportOrStep = false) {
   const {nativeId,agentId,session,root,requestId,turnId,state,returnState,delivery,summary,brief,harness,adapter,model,account,created,started,ended} = binding;
   const existing = tasks.get(nativeId);
   const elapsedMs = state && Math.max(0,(ended ?? Date.now()) - (started ?? created));
@@ -159,12 +155,6 @@ export function restoreTask($, binding, forReportOrStep = false, liveRelay = fal
     const run = newRun(task,requestId,delivery);
     Object.assign(run,{turnId,phase:'running',started:Date.now()});
     run.accept();
-    if (run.delivery === 'native' && !forReportOrStep && !liveRelay) {
-      // A reopened chat can control its harness without an engine loop.
-      // Do not take the Monitor receipt away from that chat on lookup alone.
-      run.unheld = true;
-      run.release();
-    }
   }
   if (!existing) attachTask($,nativeId,task);
   return task;
@@ -186,18 +176,20 @@ export async function stopAssignment($, task, run, deadline) {
 export function releaseRun($, task, run, restore) {
   if (task.run === run) task.run = undefined;
   run.release();
-  if (restore && !task.closing) restoreSavedReturns($);
+  if (restore && !task.closing && task.session && run.requestId)
+    watchReturn($, task.session, run.requestId, [{ state: 'running' }], true);
 }
 
 export function keepForMonitor($, task, run) {
   run.phase = 'fallback';
   run.release();
-  if (!task.closing) restoreSavedReturns($);
+  if (!task.closing && task.session && run.requestId)
+    watchReturn($, task.session, run.requestId, [{ state: 'running' }], true);
 }
 
 export async function releaseSettledFallback($, task) {
   const run = task.run;
-  if (!run || (run.phase !== 'fallback' && !run.unheld)) return;
+  if (!run || run.phase !== 'fallback') return;
   const binding = await nativeBinding($,task.id);
   if (binding?.turnId === run.turnId && binding.state && !pending(binding.state))
     releaseRun($,task,run,false);

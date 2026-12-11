@@ -3,7 +3,7 @@ import { settingsDescription } from './command-menu.js';
 import { withSessionAllowances } from './agent-types.js';
 import { agentsInRun, runReading, compact, toolAgentReference } from './run-reading.js';
 import { gateway } from './gateway.js';
-import { restoreReturns, watchPermission } from './work-returns.js';
+import { watchPermission } from './work-returns.js';
 import { reviewAgentPermission } from './permissions.js';
 import { launchUnlistedAgent } from './unlisted-agent.js';
 import { requireMainConversation, submitSingleAgent } from './agent-submission.js';
@@ -142,7 +142,6 @@ export async function service($, name, e, next) {
       agentId,
       ...(expectedTurn !== undefined ? { expectedTurn } : {}),
     });
-    await restoreReturns($);
     await refresh($);
     redraw($);
     return { ...compact(result), ...(result.note ? { note:result.note } : {}) };
@@ -154,7 +153,6 @@ export async function service($, name, e, next) {
       agentId,
       ...(expectedTurn !== undefined ? { expectedTurn } : {}),
     });
-    await restoreReturns($);
     await refresh($);
     redraw($);
     return { agent_id: result.agentId, removed: result.removed, ...(result.branchKept ? { branchKept: result.branchKept } : {}),

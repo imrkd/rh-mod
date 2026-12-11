@@ -2,14 +2,14 @@
 import { isDelegatedAgent } from './agent-types.js';
 import { gateway } from './gateway.js';
 import { redraw } from './state.js';
-import { forgetReturn, ownNativeReturn, returnFindings } from './work-returns.js';
+import { forgetReturn, returnFindings } from './work-returns.js';
 import { watchNativeReport } from './finish-notices.js';
 import { holdStep } from './agent-transcript.js';
 import {
   deferredReport, deliveryFor, getFailure, getTask, hasOpeningTasks, hasTask,
   isDelegatedId, keepForMonitor, loadTask, logNative, matchesRun, missingReceipt,
   nativeBinding, notAttached, recordEarlyReport, releaseRun, rememberDelegatedId,
-  restoreSavedReturns, restoreTask, setFailure, stopAssignment, unidentified,
+  restoreTask, setFailure, stopAssignment, unidentified,
   waitUntilAttached,
 } from './native-tasks.js';
 
@@ -63,7 +63,6 @@ async function receiveReport($, e, next) {
     if (task?.reported) return deferredReport;
     if (task || isDelegatedId(e.agentId) || isDelegatedAgent(e.subagentType)) {
       if (hasOpeningTasks()) recordEarlyReport(e.agentId, e.status, task?.session || await currentSession($));
-      else restoreSavedReturns($);
       return failure ? {consumed:failure} : deferredReport;
     }
     return next(e);
@@ -123,12 +122,11 @@ async function receiveReport($, e, next) {
     }
 
     if (task.closing || await $.session.id() !== task.session) {
-      const released = await gateway($, 'chat-return', { ...delivery, action: 'release' }, Date.now() + 1200, task.root).catch(() => null);
-      if (released?.recorded) claimed = false;
+      await gateway($, 'chat-return', { ...delivery, action: 'saved' }, Date.now() + 1200, task.root).catch(() => null);
       return deferredReport;
     }
     // Wait until prompt.submit actually receives the queued task-notification before
-    // marking the receipt submitted; if the chat closes first, session end releases it.
+    // marking the receipt submitted; if the chat closes first, session end marks it saved.
     forgetReturn(task.session, run.requestId);
     watchNativeReport(e.agentId, { ...delivery, root: task.root, nativeReport: true });
     return {...reviewed, text};
@@ -172,10 +170,6 @@ export function registerNativeReportHooks(on) {
     const run = task?.run;
     if (!run?.turnId) return yield* failStep(e, notAttached, task?.session || await currentSession($));
     if (run.startUnsafe) return yield* failStep(e, 'The result will return through Monitor. Check the assignment in activity.', task.session);
-    if (run.unheld) {
-      Object.assign(run,ownNativeReturn(task.session,run.requestId),{unheld:false});
-      run.accept();
-    }
     const budget = next.budget.remainingMs;
     try {
       const held = yield* holdStep($, task, run, e.agentId, next.signal);

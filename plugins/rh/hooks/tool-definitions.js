@@ -73,7 +73,7 @@ export const toolDefinitions = [
   ],
   [
     'activity',
-    'Use show=agents for this chat’s agents, usage for cumulative harness tokens by model, or summary for an assignment. Pass run to select its ID or exact assignment text. Use events for messages and observed skill access. Filter by agent_id or event kind. With agent_id, get the latest turn (or pass turn_id for an exact turn assigned by this conversation), including longest_silence_seconds when measured. Use show=turns for earlier turns.',
+    'Use show=agents for this chat’s agents, usage for cumulative harness tokens by model, or summary for an assignment. Pass run to select its ID or exact assignment text. Use events for messages and observed skill access. Filter by agent_id or event kind. With agent_id, get the latest turn (or pass turn_id for an exact turn assigned by this conversation). Use show=turns for earlier turns.',
     {
       ...agentReference,
       turn_id: { type: 'integer', minimum: 1, description: 'Optional turn_id with agent_id to read an exact turn assigned by this conversation, including with full_answer.' },

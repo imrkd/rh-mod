@@ -161,12 +161,7 @@ export function registerNativeControlHooks(on) {
     const run = task?.run;
     if (!run) return next(e);
     if (e.agentId || task.session !== await $.session.id()) return deny(stopMainOnly);
-    if (run.phase !== 'fallback' && !run.startUnsafe) {
-      // Let an active local loop own its native stop. After a reopen there may
-      // be no local loop, even though the exact bound harness turn is live.
-      const info = (await $.agent.list().catch(() => [])).find(a => a.id === e.task_id);
-      if (info && ['pending','running'].includes(info.taskStatus)) return next(e);
-    }
+    if (run.phase !== 'fallback' && !run.startUnsafe) return next(e);
     try {
       await stopAssignment($,task,run,Date.now()+2000);
       return {result:{taskId:task.id},text:'Stop requested for the rh-mod agent.'};

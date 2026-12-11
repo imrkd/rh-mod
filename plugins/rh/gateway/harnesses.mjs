@@ -7,10 +7,10 @@ import { runClaude } from './claude-agent.mjs';
 import { runCodexSession } from './codex-agent.mjs';
 import { OpenCodeInitializationClosed, runAcpSession } from './acp-agent.mjs';
 import { recordOversized } from './oversized-output.mjs';
-import { beforePrompt, withHarnessIdleLimit } from './harness-deadline.mjs';
+import { beforePrompt } from './harness-deadline.mjs';
 
 export async function runHarness(route, request, events, signal) {
-  return withHarnessIdleLimit(events, signal, (tracked, stop) => runRoute(route, request, tracked, stop));
+  return runRoute(route, request, events, signal);
 }
 
 async function runRoute(route, request, events, signal) {

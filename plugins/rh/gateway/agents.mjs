@@ -24,7 +24,7 @@ import {
   turnHistory,
 } from './agent-views.mjs';
 import { agentStartStatus, submit } from './agent-assignment.mjs';
-import { claimQuestion, messageAgent, steerAgent, stop } from './agent-steering.mjs';
+import { claimQuestion, messageAgent, steerAgent, stop, stopSession } from './agent-steering.mjs';
 import { clearHistory, discard } from './agent-landing.mjs';
 import { nextCompletion, waitForNative } from './agent-completions.mjs';
 import { agentBlocks } from './agent-blocks.mjs';
@@ -112,6 +112,10 @@ async function run(action, input) {
       return [];
     });
     return { removed };
+  }
+  if (action === 'stop-session') {
+    db.exec('PRAGMA busy_timeout=500');
+    return stopSession(ctx, input.session);
   }
   if (action === 'agent-start-status') return agentStartStatus(ctx, input);
   if (action === 'wait-native-return' || action === 'wait-native-progress') return waitForNative(ctx, action, input);

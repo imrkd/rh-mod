@@ -97,7 +97,6 @@ export function compact(j, full = false) {
     elapsed_seconds: Math.floor((j.elapsedMs || 0) / 1000),
     ...(j.gatewayRevision ? {gateway_revision:j.gatewayRevision} : {}),
     ...(typeof j.gatewayCodeChanged === 'boolean' ? {gateway_code_changed:j.gatewayCodeChanged} : {}),
-    ...(Number.isFinite(j.longestSilenceMs) ? {longest_silence_seconds:j.longestSilenceMs / 1000} : {}),
     usage: j.usageTotal,
     context: j.context || null,
     ...(j.activity ? { activity: j.activity } : {}),

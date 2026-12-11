@@ -201,8 +201,7 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
   let startupFailure;
   const errors = new Map();
   const modelUsage = new Map();
-  const modelSteps = new Set();
-  child.stderr.on('data', data => { events.harnessEvent?.(); stderr = (stderr + data).slice(-12000); });
+  child.stderr.on('data', data => { stderr = (stderr + data).slice(-12000); });
   child.stdin.on('error', () => {});
   let stopping;
   const stop = () => (stopping ||= stopChild(child, 600, 1200));
@@ -222,7 +221,6 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
     try {
       for await (const frame of lineFrames(child.stdout)) {
       signal.throwIfAborted();
-      events.harnessEvent?.();
       if ('bytes' in frame) {
         const data = jsonPrefix(frame.prefix);
         const item = data.step_update;
@@ -243,10 +241,8 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
           events.steps?.started(step, antigravityStep(item, cwd), {ifMissing:true});
           events.steps?.outputOmitted(step, frame.bytes);
           if (item.state === 'ACTIVE') {
-            events.toolOpened?.(step);
             settleActiveWaiters(state, step);
           } else if (item.state === 'DONE' || item.state === 'ERROR') {
-            events.toolFinished?.(step);
             events.steps?.finished(step, {failed:item.state === 'ERROR'});
             state.active.delete(step);
             settleActiveWaiters(state, step);
@@ -254,11 +250,9 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
             if (item.state === 'DONE' && observed) state.completed.push(observed.call);
           } else {
             outputGap = reason;
-            events.outputUncertain?.(reason);
           }
         } else if (!data.event || (event === 'step_update' && !item?.step_type)) {
           outputGap = reason;
-          events.outputUncertain?.(reason);
         }
         continue;
       }
@@ -292,15 +286,10 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
         result = item;
         state.closed = true;
         settleActiveWaiters(state);
-        events.harnessEnded?.();
         break;
       }
       else if (item.step_type === 'agent_response') {
         const step = item.step_index;
-        if (Number.isSafeInteger(step) && !modelSteps.has(step)) {
-          modelSteps.add(step);
-          events.modelResumed?.();
-        }
         partial.add(item.text_delta);
         if (item.state === 'DONE') {
           modelUsage.set(Number.isSafeInteger(step) ? step : modelUsage.size, readUsage(item));
@@ -313,13 +302,11 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
         const action = actionInStep(item);
         events.steps?.started(step, antigravityStep(item, cwd));
         if (item.state === 'ACTIVE') {
-          events.toolOpened?.(step);
           if (action) {
             state.active.set(step, action);
             settleActiveWaiters(state);
           }
         } else {
-          events.toolFinished?.(step);
           events.steps?.finished(step, antigravityResult(item));
           state.active.delete(step);
           settleActiveWaiters(state, step);
@@ -386,7 +373,6 @@ async function nativeTurn({args, cwd, model, thread, message, events, signal, st
     state.closed = true;
     settleActiveWaiters(state);
     clearTimeout(startup);
-    events.harnessEnded?.();
     signal.removeEventListener('abort', abort);
     await stop();
     child.stdout.destroy();

@@ -189,7 +189,7 @@ test('announceQuestion delivers question data through Monitor context without ch
   assert.match(toasts[0], /agent question.*Agents pane/i);
 });
 
-test('closing a busy chat before a queued Monitor notice reaches it releases the receipt instead of marking it saved', async () => {
+test('closing a busy chat before a queued Monitor notice reaches it marks the receipt saved quietly', async () => {
   const actions = [], toasts = [];
   const f = fixture({ queue: true });
   f.$.ui.toast = text => toasts.push(text);
@@ -202,6 +202,6 @@ test('closing a busy chat before a queued Monitor notice reaches it releases the
   await announced.started;
   assert.deepEqual(actions, [], 'receipt is still offering while queued in a busy chat');
   await forgetFinishNotices(f.$, 'chat');
-  assert.deepEqual(actions, ['release']);
+  assert.deepEqual(actions, ['saved']);
   assert.deepEqual(toasts, []);
 });

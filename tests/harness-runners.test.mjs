@@ -60,8 +60,6 @@ function stubEvents() {
     thread: (id, model, provider) => log.push(['thread', id, model, provider]),
     accepted: () => log.push(['accepted']),
     dispatching: () => log.push(['dispatching']),
-    harnessEvent: () => log.push(['harnessEvent']),
-    harnessEnded: () => log.push(['harnessEnded']),
     usage: (u) => log.push(['usage', u]),
     record: (kind, key, body) => log.push(['record', kind, key, body]),
   };
@@ -114,7 +112,6 @@ test('T1-1: runClaude returns promptly when a grandchild keeps stdout/stderr ope
   t.after(() => clearTimeout(timer));
   const out = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, events, ctl.signal, claudeDir);
   assert.equal(out.reply, 'Claude answer');
-  assert.ok(events.log.some(([kind]) => kind === 'harnessEnded'));
 });
 
 test('T1-1: runClaude stops a lingering CLI after result and keeps the reply', async (t) => {
@@ -159,7 +156,6 @@ test('T1-1: runClaude stops a lingering CLI after result and keeps the reply', a
   t.after(() => clearTimeout(timer));
   const out = await runClaude({ model: 'sonnet', effort: '' }, { root, message: 'hi' }, events, ctl.signal, claudeDir);
   assert.equal(out.reply, 'Lingering answer');
-  assert.ok(events.log.some(([kind]) => kind === 'harnessEnded'));
 });
 
 test('T1-1: runAntigravity returns promptly when a grandchild keeps stdout/stderr open after result', async (t) => {
@@ -186,7 +182,6 @@ test('T1-1: runAntigravity returns promptly when a grandchild keeps stdout/stder
   t.after(() => clearTimeout(timer));
   const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, ctl.signal);
   assert.equal(out.reply, 'Agy answer');
-  assert.ok(events.log.some(([kind]) => kind === 'harnessEnded'));
 });
 
 test('T1-1: runAntigravity stops a lingering CLI after result and keeps the reply', async (t) => {
@@ -208,7 +203,6 @@ test('T1-1: runAntigravity stops a lingering CLI after result and keeps the repl
   t.after(() => clearTimeout(timer));
   const out = await runAntigravity({ model: 'test', effort: '' }, { root, projectRoot: root, message: 'hi' }, events, ctl.signal);
   assert.equal(out.reply, 'Agy lingering');
-  assert.ok(events.log.some(([kind]) => kind === 'harnessEnded'));
 });
 
 test('T1-10: Codex non-zero exit keeps exit code and stderr instead of generic stdout close', async (t) => {
@@ -467,23 +461,24 @@ test('T2-12: Codex permission receives an abort signal that fires on mid-turn ab
       }
     }
   `);
-  let receivedSignal, abortedBeforeEnd = false;
+  let receivedSignal, finished = false, abortedBeforeEnd = false;
   const events = {
     ...stubEvents(),
     permission: (_spec, sig) => new Promise((_resolve, reject) => {
       receivedSignal = sig;
       if (!sig) return;
       sig.addEventListener('abort', () => {
-        abortedBeforeEnd = !events.log.some(([kind]) => kind === 'harnessEnded');
+        abortedBeforeEnd = !finished;
         events.log.push(['permissionAborted']);
         reject(Error('Permission withdrawn'));
       }, { once: true });
     }),
   };
   const out = await runHarness({ adapter: 'Codex', model: 'test' }, { root, projectRoot: root, message: 'hi' }, events, new AbortController().signal);
+  finished = true;
   assert.equal(out.reply, 'Continued after timeout');
   assert.ok(receivedSignal instanceof AbortSignal, 'expected AbortSignal passed to events.permission');
-  assert.equal(abortedBeforeEnd, true, 'expected permission signal to abort mid-turn before harnessEnded');
+  assert.equal(abortedBeforeEnd, true, 'expected permission signal to abort mid-turn before completion');
 });
 
 test('T2-12: ACP permission receives an abort signal that fires when the tool is cancelled mid-turn', async (t) => {
@@ -510,23 +505,24 @@ test('T2-12: ACP permission receives an abort signal that fires when the tool is
       }
     }
   `);
-  let receivedSignal, abortedBeforeEnd = false;
+  let receivedSignal, finished = false, abortedBeforeEnd = false;
   const events = {
     ...stubEvents(),
     permission: (_spec, sig) => new Promise((_resolve, reject) => {
       receivedSignal = sig;
       if (!sig) return;
       sig.addEventListener('abort', () => {
-        abortedBeforeEnd = !events.log.some(([kind]) => kind === 'harnessEnded');
+        abortedBeforeEnd = !finished;
         events.log.push(['permissionAborted']);
         reject(Error('Permission withdrawn'));
       }, { once: true });
     }),
   };
   const out = await runHarness({ adapter: 'OpenCode', model: '' }, { root, projectRoot: root, message: 'hi' }, events, new AbortController().signal);
+  finished = true;
   assert.equal(out.reply, 'Done after cancel');
   assert.ok(receivedSignal instanceof AbortSignal, 'expected AbortSignal passed to events.permission');
-  assert.equal(abortedBeforeEnd, true, 'expected permission signal to abort mid-turn before harnessEnded');
+  assert.equal(abortedBeforeEnd, true, 'expected permission signal to abort mid-turn before completion');
 });
 
 test('T2-14: runAntigravity skips non-JSON stdout banner lines instead of crashing', async (t) => {

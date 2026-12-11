@@ -119,7 +119,6 @@ export async function runClaude(route, request, events, signal, dir) {
   });
   let stderr = '';
   child.stderr.on('data', (chunk) => {
-    events.harnessEvent?.();
     stderr = (stderr + chunk).slice(-12000);
   });
   let stopping;
@@ -130,13 +129,6 @@ export async function runClaude(route, request, events, signal, dir) {
   };
   signal.addEventListener('abort', abort, { once: true });
   const stream = new StreamMapper();
-  const mainResponses = new Set();
-  const modelResponse = message => {
-    const id = message?.id;
-    if (!id || mainResponses.has(id)) return;
-    mainResponses.add(id);
-    events.modelResumed?.();
-  };
   const reads = new Map();
   const permissions = new Map();
   let accepted = false, initialized = false, lastText = '', outputGap;
@@ -200,7 +192,6 @@ export async function runClaude(route, request, events, signal, dir) {
       for await (const frame of lineFrames(child.stdout)) {
       signal.throwIfAborted();
       if ('bytes' in frame) {
-        events.harnessEvent?.();
         const item = jsonPrefix(frame.prefix);
         if (item.session_id && item.session_id !== sid) continue;
         const kind = [item.type, item.subtype].filter(value => typeof value === 'string').join('/').slice(0, 120);
@@ -220,17 +211,14 @@ export async function runClaude(route, request, events, signal, dir) {
           const blocks = Array.isArray(item.message?.content) ? item.message.content : [];
           const results = blocks.filter(b => b?.type === 'tool_result' && typeof b.tool_use_id === 'string');
           for (const b of results) {
-            events.toolFinished?.(b.tool_use_id);
             events.steps?.outputOmitted(b.tool_use_id, frame.bytes);
             events.steps?.finished(b.tool_use_id, { failed: b.is_error === true });
             reads.delete(b.tool_use_id);
           }
           // The suffix can contain more results, including a tool's missing end.
           outputGap = reason;
-          events.outputUncertain?.(reason);
         } else if (!item.type || item.type === 'control_request' || item.type === 'control_cancel_request') {
           outputGap = reason;
-          events.outputUncertain?.(reason);
         }
         continue;
       }
@@ -241,7 +229,6 @@ export async function runClaude(route, request, events, signal, dir) {
         continue;
       }
       if (!item || typeof item !== 'object') continue;
-      events.harnessEvent?.();
       if (item.type === 'control_response' && item.response?.request_id === settingsId) {
         const settings = item.response.response;
         if (item.response.subtype !== 'success' || !settings?.effective)
@@ -315,12 +302,9 @@ export async function runClaude(route, request, events, signal, dir) {
         continue;
       }
       if (isBookkeepingResult(item)) continue;
-      if (!item.parent_tool_use_id && item.type === 'stream_event' && item.event?.type === 'message_start')
-        modelResponse(item.event.message);
       const notes = stream.feed(item);
       if (item.type === 'result') {
         for (const request of permissions.values()) request.abort();
-        events.harnessEnded?.();
         child.stdin.end();
         // Drain any trailing shutdown frames (e.g. command_lifecycle) so Claude exits cleanly without EPIPE.
         child.stdout.resume();
@@ -331,14 +315,12 @@ export async function runClaude(route, request, events, signal, dir) {
       }
       if (item.type === 'assistant' && !item.error) {
         accept();
-        if (!item.parent_tool_use_id) modelResponse(item.message);
         const live = tokens(stream.usage());
         if (live) events.usage?.(live);
         for (const b of Array.isArray(item.message?.content) ? item.message.content : []) {
           if (!item.parent_tool_use_id && b.type === 'text' && b.text?.trim()) lastText = b.text;
           if (b.type !== 'tool_use' || typeof b.id !== 'string' || typeof b.name !== 'string')
             continue;
-          if (!item.parent_tool_use_id) events.toolOpened?.(b.id);
           events.steps?.started(b.id, claudeStep(b, roots));
           const name = b.name === 'Read' && skillReadName(b.input?.file_path);
           if (name) reads.set(b.id, ['skill-opened', name]);
@@ -354,7 +336,6 @@ export async function runClaude(route, request, events, signal, dir) {
         const results = item.message.content.filter((b) => b?.type === 'tool_result' && typeof b.tool_use_id === 'string');
         // The patch travels beside the message, so it belongs to a result only when there is one.
         for (const b of results) {
-          events.toolFinished?.(b.tool_use_id);
           events.steps?.finished(b.tool_use_id, claudeResult(results.length === 1 ? item.tool_use_result : null, b.is_error === true));
         }
       }
@@ -411,7 +392,6 @@ export async function runClaude(route, request, events, signal, dir) {
     accept();
     return { reply: result.result, usage: tokens(stream.usage()) };
   } finally {
-    events.harnessEnded?.();
     for (const request of permissions.values()) request.abort();
     const usage = tokens(stream.usage());
     if (usage) events.usage(usage);

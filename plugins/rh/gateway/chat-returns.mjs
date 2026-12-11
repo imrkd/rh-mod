@@ -31,8 +31,8 @@ export function nativeTask(db, root, {action, session, nativeId, nativeIds, agen
     LEFT JOIN turns t ON t.id=n.turn AND t.batch=r.batch LEFT JOIN chat_returns c ON c.batch=t.batch
     LEFT JOIN native_task_monitor_returns m ON m.turn=t.id
     WHERE n.root=? AND n.session=?`;
-  if (action === 'list') return db.prepare(`${select} AND (t.state IN ('queued','running','stopping')
-    OR n.native_id IN (SELECT value FROM json_each(?)))`).all(root,session,JSON.stringify(nativeIds || []));
+  if (action === 'list') return db.prepare(`${select} AND n.native_id IN (SELECT value FROM json_each(?))`)
+    .all(root, session, JSON.stringify(nativeIds || []));
   return db.prepare(`${select} AND ${nativeId ? 'n.native_id=?' : 'n.agent=?'} ORDER BY n.turn DESC LIMIT 1`)
     .get(root,session,nativeId || agentId || '') ?? null;
 }
@@ -45,17 +45,6 @@ export function chatReturn(db, root, { session, requestId, action, fromOffering 
   const prefix = root.endsWith(sep) ? root : root + sep;
   const owned = `SELECT r.batch FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
     WHERE (r.root=? OR instr(r.root,?)=1) AND o.session=? AND r.op=?`;
-  if (action === 'list') {
-    return db
-      .prepare(
-        `SELECT r.op FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-      JOIN chat_returns c ON c.batch=r.batch
-      WHERE (r.root=? OR instr(r.root,?)=1) AND o.session=? AND c.state='pending'
-      ORDER BY r.rowid`,
-      )
-      .all(root, prefix, session)
-      .map((r) => r.op);
-  }
   if (action === 'dismiss') {
     // Refusal dismisses a pending receipt. A report which already owns the
     // claim can also dismiss it if a lower hook consumed the report.

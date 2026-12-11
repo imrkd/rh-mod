@@ -15,21 +15,21 @@ export function watchNativeReport(taskId, receipt) {
   nativeReports.set(taskId, list);
 }
 
-async function releaseNativeReport($, entry) {
-  try { await recordFinish($, entry.receipt, 'release'); }
+async function saveNativeReport($, entry) {
+  try { await recordFinish($, entry.receipt, 'saved', true); }
   catch { /* The durable claim remains fenced. Do not send a second prompt. */ }
 }
 
 export async function forgetFinishNotices($, session) {
   const closing = [];
   for (const notice of pending.values())
-    if (session === undefined || notice.session === session) closing.push(settle($, notice, 'release'));
+    if (session === undefined || notice.session === session) closing.push(settle($, notice, 'saved', true));
   for (const [task, notice] of monitors)
     if (session === undefined || notice.session === session) monitors.delete(task);
   for (const [taskId, entries] of nativeReports) {
     const keep = [];
     for (const entry of entries) {
-      if (session === undefined || entry.session === session) closing.push(releaseNativeReport($, entry));
+      if (session === undefined || entry.session === session) closing.push(saveNativeReport($, entry));
       else keep.push(entry);
     }
     if (keep.length) nativeReports.set(taskId, keep);
@@ -78,7 +78,7 @@ function started(notice, taskId) {
   notice.started(true);
 }
 
-async function settle($, notice, outcome) {
+async function settle($, notice, outcome, quiet = false) {
   if (notice.settled) return;
   notice.settled = true;
   pending.delete(notice.marker);
@@ -86,22 +86,22 @@ async function settle($, notice, outcome) {
   // Keep only the acknowledgement and the task address for a late exit.
   notice.findings = undefined;
   try {
-    if (notice.kind === 'question') await recordQuestion($, notice.session, outcome);
-    else await recordFinish($, notice.receipt, outcome);
+    if (notice.kind === 'question') await recordQuestion($, notice.session, outcome, quiet);
+    else await recordFinish($, notice.receipt, outcome, quiet);
   }
   catch { /* The durable claim remains fenced. Do not send a second prompt. */ }
   finally { notice.started(false); }
 }
 
-async function recordFinish($, {root, ...delivery}, action) {
+async function recordFinish($, {root, ...delivery}, action, quiet = false) {
   await gateway($, 'chat-return', { ...delivery, action }, Date.now() + 2200, root);
-  if (await $.session.id() !== delivery.session) return;
+  if (quiet || await $.session.id() !== delivery.session) return;
   if (action === 'submitted') $.ui.invalidate('ui.render');
   else if (action === 'saved') $.ui.toast('Claude could not receive this result. Find it in the Agents pane.');
 }
 
-async function recordQuestion($, session, outcome) {
-  if (outcome === 'release' || await $.session.id() !== session) return;
+async function recordQuestion($, session, outcome, quiet = false) {
+  if (quiet || await $.session.id() !== session) return;
   if (outcome === 'submitted') $.ui.invalidate('ui.render');
   else $.ui.toast('Claude could not receive this agent question. Answer it in the Agents pane.');
 }
@@ -115,10 +115,10 @@ async function stopMonitor($, notice) {
 }
 
 async function deliver($, e, next, notice) {
-  let outcome = 'saved';
+  let outcome = 'saved', quiet = false;
   try {
     if (await $.session.id() !== notice.session) {
-      outcome = 'release';
+      quiet = true;
       return dropped;
     }
     // The event is already taken. A slow hook beneath us cannot race startup.
@@ -127,18 +127,21 @@ async function deliver($, e, next, notice) {
       context:[...(e.context || []), notice.findings]});
     outcome = result.drop ? 'saved' : 'submitted';
     return result;
-  } finally { await settle($, notice, outcome); }
+  } finally { await settle($, notice, outcome, quiet); }
 }
 
 async function deliverNativeReport($, e, next, entry) {
-  let action = 'release';
+  let action = 'saved', quiet = false;
   try {
-    if (await $.session.id() !== entry.session) return dropped;
+    if (await $.session.id() !== entry.session) {
+      quiet = true;
+      return dropped;
+    }
     const result = await next(e);
     action = result?.drop ? 'saved' : 'submitted';
     return result;
   } finally {
-    try { await recordFinish($, entry.receipt, action); }
+    try { await recordFinish($, entry.receipt, action, quiet); }
     catch { /* The durable claim remains fenced. Do not send a second prompt. */ }
   }
 }
@@ -176,11 +179,11 @@ async function announceNotice($, options, text, findings) {
 
 export async function announceFinish($, receipt, text, findings) {
   const {session} = receipt;
-  if (await $.session.id() !== session) return recordFinish($, receipt, 'release');
+  if (await $.session.id() !== session) return recordFinish($, receipt, 'saved', true);
   return announceNotice($, {session, receipt, kind:'finish'}, text, findings);
 }
 
 export async function announceQuestion($, session, text, handoff) {
-  if (await $.session.id() !== session) return recordQuestion($, session, 'release');
+  if (await $.session.id() !== session) return recordQuestion($, session, 'saved', true);
   return announceNotice($, {session, kind:'question'}, text, handoff);
 }

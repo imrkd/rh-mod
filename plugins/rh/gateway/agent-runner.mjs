@@ -12,6 +12,7 @@ import {
   getTurnForRunner,
   getTurnState,
   recordObservation,
+  requestStopTurn,
   saveTurnReply,
   setTurnActivity,
   setTurnContext,
@@ -19,7 +20,7 @@ import {
   startQueuedTurn,
   touchTurnHeartbeat,
 } from './turn-store.mjs';
-import { claimRunOwner, deleteRunOwner, getRunBase } from './receipt-store.mjs';
+import { claimRunOwner, deleteRunOwner, getRunBase, getRunOwner } from './receipt-store.mjs';
 import {
   getPreviousTurnWithEvidence,
   getStoredSpace,
@@ -41,7 +42,7 @@ import { awaitPermission, hasAgentApproval, permissionTarget } from './agent-per
 import { stepLog } from './agent-steps.mjs';
 import { runHarness } from './harnesses.mjs';
 import { askAgentQuestion, instructionDelivery } from './steering.mjs';
-import { UnknownOutcome } from './turn-lifecycle.mjs';
+import { ownerProcessAlive, UnknownOutcome } from './turn-lifecycle.mjs';
 import { prepareWorkspace } from './worktree-preparation.mjs';
 import { createWorkspace, recordIncludedFiles, verifyWorkspace } from './worktrees.mjs';
 import { revisionRetired } from './worktree-edits.mjs';
@@ -68,18 +69,23 @@ function unfinishedNote(db, agentId, turn, space) {
 export async function work(ctx, batch) {
   const { db, root } = ctx;
   if (!claimRunOwner(db, batch, root, process.pid)) return;
+  const owner = getRunOwner(db, batch);
   const row = getTurnForRunner(db, batch, root);
-  if (row) await runTurn(ctx, row, getRunBase(db, batch));
+  if (row) await runTurn(ctx, row, getRunBase(db, batch), owner);
   deleteRunOwner(db, batch, process.pid);
 }
 
-async function runTurn(ctx, row, origin) {
+async function runTurn(ctx, row, origin, owner) {
   const { db, root, home, disabled, accounts, locks, runnerRevision } = ctx;
   const r = json(row.route);
   const projectRoot = r.directory || root;
   let profile;
-  let model = (row.thread && row.model ? row.model : r.model) || '', longestSilenceMs = 0;
+  let model = (row.thread && row.model ? row.model : r.model) || '';
   const input = row.input;
+  if (owner?.ownerPid && !(await ownerProcessAlive(owner.ownerPid, owner.ownerStart))) {
+    requestStopTurn(db, row.id, now());
+    return null;
+  }
   const started = transaction(db, () => {
     const blocked = disabled.disabledRoute(r);
     if (blocked) {
@@ -91,6 +97,21 @@ async function runTurn(ctx, row, origin) {
   if (!started) return null;
   const ctl = new AbortController();
   const instructions = instructionDelivery(db, row.id);
+  let ownerGone = false;
+  let checkingOwner = false;
+  const ownerCheck = owner?.ownerPid ? setInterval(async () => {
+    if (checkingOwner || ownerGone || ctl.signal.aborted) return;
+    checkingOwner = true;
+    try {
+      if (!(await ownerProcessAlive(owner.ownerPid, owner.ownerStart))) {
+        ownerGone = true;
+        try { requestStopTurn(db, row.id, now()); } catch { /* ctl.abort still stops the turn */ }
+        ctl.abort();
+      }
+    } finally {
+      checkingOwner = false;
+    }
+  }, 2000) : null;
   const tick = setInterval(() => {
     try {
       const state = getTurnState(db, row.id);
@@ -105,11 +126,10 @@ async function runTurn(ctx, row, origin) {
   }, 300);
   const record = (kind, key, body) => recordObservation(db, row.id, kind, key, body, now());
   const finish = (state, error = null) => transaction(db, () =>
-    finishTurn(db, row.id, { state, error, at: now(), model, longestSilenceMs }),
+    finishTurn(db, row.id, { state, error, at: now() }),
   );
   const events = {
     record,
-    longestSilence: (ms) => { longestSilenceMs = ms; },
     steering: (handler) => instructions.attach(handler),
     question: (questions, withdrawn) =>
       askAgentQuestion(db, row.id, questions, AbortSignal.any([ctl.signal, withdrawn]), { home, record }),
@@ -238,7 +258,7 @@ async function runTurn(ctx, row, origin) {
     // outcome is unknown keeps it: its harness may still be working there.
     if (writer && space && !captureError && !(e instanceof UnknownOutcome))
       await retireUnedited(ctx, row.agentId, true).catch(reportCleanup('retireUnedited'));
-    const stopping = getTurnState(db, row.id) === 'stopping';
+    const stopping = ownerGone || getTurnState(db, row.id) === 'stopping';
     finish(
       stopping ? 'stopped' : e instanceof UnknownOutcome ? 'unknown' : 'failed',
       ((stopping ? '' : String(ctl.signal.reason?.message || e.message)) + captureError).slice(
@@ -250,6 +270,7 @@ async function runTurn(ctx, row, origin) {
   } finally {
     closePendingTurnPermissions(db, row.id);
     clearInterval(tick);
+    if (ownerCheck) clearInterval(ownerCheck);
     await instructions.close();
   }
 }

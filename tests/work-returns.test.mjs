@@ -2,7 +2,7 @@ import './support/container-only.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deliverNativeTasks, nativeTasks, timerQueue } from './support/native-result.mjs';
-import { forgetReturns, ownNativeReturn, restoreReturns, returnFindings, watchReturn } from '../plugins/rh/hooks/work-returns.js';
+import { forgetReturns, ownNativeReturn, returnFindings, watchReturn } from '../plugins/rh/hooks/work-returns.js';
 import {
   askPermission,
   managePermissions,
@@ -489,57 +489,6 @@ test('explicit permission review opens a fresh prompt instead of hanging on an u
   await new Promise((r) => setImmediate(r));
   assert.equal(permissionDialogOpen(), false);
   forgetReturns('owner');
-});
-
-test('restoreReturns deduplicates retries, backs off, caps attempts, skips nodeHelp, and cancels on forgetReturns', async () => {
-  const timers = [];
-  let failMessage = 'Gateway offline';
-  let attempts = 0;
-  const $ = {
-    session: { root: async () => '/fixture', id: async () => 'restore-chat' },
-    plugin: { root: '/fixture' },
-    clock: { after: timerQueue(timers) },
-    process: {
-      run: async () => {
-        attempts++;
-        return { exitCode: 1, stdout: '', stderr: failMessage };
-      },
-    },
-  };
-
-  // Concurrent calls deduplicate and schedule only one retry timer.
-  await Promise.all([restoreReturns($), restoreReturns($), restoreReturns($)]);
-  assert.equal(attempts, 1, 'concurrent callers share one in-flight restore');
-  assert.equal(timers.length, 1, 'only one retry timer is scheduled');
-  assert.equal(timers[0].ms, 5000);
-
-  // Another caller while retry timer is pending does not stack a second timer.
-  await restoreReturns($);
-  assert.equal(timers.length, 1, 'pending retry timer is not duplicated');
-
-  // Exponential backoff and bounded cap (5 attempts total: initial + 4 retries -> 5s, 10s, 20s, 40s, then stop).
-  const delays = [timers[0].ms];
-  while (timers.length && delays.length < 10) {
-    await timers.shift()();
-    if (timers.length) delays.push(timers[0].ms);
-  }
-  assert.deepEqual(delays, [5000, 10000, 20000, 40000]);
-  assert.equal(timers.length, 0, 'retries stop after cap');
-  assert.equal(attempts, 5);
-
-  // Node.js 22.13 missing-runtime error never schedules a retry.
-  attempts = 0;
-  failMessage = 'Use Node.js 22.13 or newer on Claude Code’s PATH to run rh-mod.';
-  await restoreReturns($);
-  assert.equal(attempts, 1);
-  assert.equal(timers.length, 0, 'nodeHelp error is not retried');
-
-  // forgetReturns cancels any pending restore retry timer.
-  failMessage = 'Gateway offline';
-  await restoreReturns($);
-  assert.equal(timers.length, 1);
-  forgetReturns('restore-chat');
-  assert.equal(timers.length, 0, 'forgetReturns cancels pending restore retry timer');
 });
 
 test('a mid-poll session change drops prior nativeReturns ownership so a reopened session can deliver', async () => {

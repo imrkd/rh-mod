@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { descendantPrefix } from './database.mjs';
 import { closePendingTurnPermissions } from './turn-store.mjs';
 
@@ -23,6 +25,55 @@ function processGone(pid) {
   } catch (e) {
     return e.code === 'ESRCH';
   }
+}
+
+async function readProcessStatus(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return { alive: false, start: null };
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return { alive: false, start: null };
+  }
+  if (process.platform === 'linux') {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      const end = stat.lastIndexOf(')');
+      if (end === -1) return { alive: true, start: null };
+      const fields = stat.slice(end + 2).split(' ');
+      if (fields[0] === 'Z') return { alive: false, start: null };
+      return { alive: true, start: fields[19] || null };
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ESRCH') return { alive: false, start: null };
+      return { alive: true, start: null };
+    }
+  }
+  return new Promise((resolve) => {
+    execFile('ps', ['-o', 'stat=,lstart=', '-p', String(pid)], {
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 2000,
+    }, (error, stdout) => {
+      if (error) {
+        if (error.code === 'ENOENT' || error.killed) return resolve({ alive: true, start: null });
+        return resolve({ alive: false, start: null });
+      }
+      const match = String(stdout || '').trim().match(/^(\S+)\s+(.+)$/);
+      if (!match) return resolve({ alive: false, start: null });
+      if (match[1].includes('Z')) return resolve({ alive: false, start: null });
+      resolve({ alive: true, start: match[2].trim() || null });
+    });
+  });
+}
+
+export async function processStart(pid) {
+  const status = await readProcessStatus(pid);
+  return status.alive ? status.start : null;
+}
+
+export async function ownerProcessAlive(pid, expectedStart) {
+  const status = await readProcessStatus(pid);
+  if (!status.alive) return false;
+  if (expectedStart && status.start && status.start !== expectedStart) return false;
+  return true;
 }
 
 function interrupted(turn) {

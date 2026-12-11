@@ -7,6 +7,7 @@ import {
   getLatestTurn,
   hasPendingTurnPermission,
   isTerminalState as terminal,
+  listActiveSessionTurns,
   requestStopTurn,
 } from './turn-store.mjs';
 import { hasReceipt } from './receipt-store.mjs';
@@ -42,6 +43,20 @@ export async function stop(ctx, agentId, session, expectedTurn) {
       result.note = 'Any isolated edits remain in the worktree as partial work once the agent stops.';
   }
   return result;
+}
+
+export function stopSession(ctx, session) {
+  if (typeof session !== 'string' || !session) return { stopped: 0 };
+  const { db, root } = ctx;
+  const at = now();
+  let stopped = 0;
+  transaction(db, () => {
+    for (const turn of listActiveSessionTurns(db, root, session)) {
+      requestStopTurn(db, turn.id, at);
+      stopped++;
+    }
+  });
+  return { stopped };
 }
 
 function requireSteerableTurn(db, turn, session, { forTool = false } = {}) {

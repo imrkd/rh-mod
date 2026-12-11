@@ -47,10 +47,6 @@ export function createHarnessRequests({
     for (const id of [...pendingRequests.keys()]) cancelPermission(id);
   };
 
-  const finishRejectedAcpTool = (call) => {
-    if (call?.toolCallId && !call._meta?.['opencode/child-session']) events.toolFinished?.(call.toolCallId);
-  };
-
   async function handleRequest(r) {
     const p = r.params || {};
     const acp = r.method === 'session/request_permission';
@@ -129,10 +125,8 @@ export function createHarnessRequests({
       const approved = picked ? !picked.denies : answer.allowed;
       permissionOutcome = approved ? '' : 'Permission denied for ' + maskSecrets(description);
       if (picked) {
-        if (acp && !approved) finishRejectedAcpTool(p.toolCall);
         conn.reply(r.id, picked.reply);
       } else if (acp) {
-        if (!approved) finishRejectedAcpTool(p.toolCall);
         const option = approved ? allow : deny;
         conn.reply(r.id, {
           outcome: option
@@ -148,7 +142,6 @@ export function createHarnessRequests({
       } else conn.reply(r.id, { decision: approved ? 'accept' : denyDecision });
     } catch (error) {
       if (isClosed() || signal.aborted || reqSignal.aborted) return;
-      if (acp) finishRejectedAcpTool(p.toolCall);
       permissionOutcome = error.message;
       events.record?.('permission-error', String(r.id), permissionOutcome);
       conn.replyError(r.id, -32603, permissionOutcome);

@@ -21,7 +21,6 @@ import {
   getPendingTurnPermission,
   getTurnBrief,
   getTurnGatewayRevision,
-  getTurnSilence,
   isTerminalState as terminal,
   listAgentTurnReplies,
   listAgentTurns,
@@ -184,7 +183,6 @@ export function agentView(ctx, agentId, full = true, session = '', latestOnly = 
     latest = ts.at(-1),
     t = turnId !== undefined ? ts.find((turn) => turn.id === turnId) : latest;
   if (!t) throw Error('Turn not found for this agent.');
-  const silence = latestOnly && getTurnSilence(db, t.id);
   const nested = agent.root !== root;
   const scopedTs = turnId !== undefined ? ts.filter((turn) => turn.id <= t.id) : ts;
   const visibleTurns = nested ? scopedTs.filter((turn) => turnOwner(db, turn.id) === session) : scopedTs;
@@ -262,7 +260,6 @@ export function agentView(ctx, agentId, full = true, session = '', latestOnly = 
       asks: question.questions.map((q) => q.question).join('\n\n'),
     } : {}),
     elapsedMs: elapsed(t),
-    ...(silence ? { longestSilenceMs: silence.milliseconds } : {}),
     ...(gatewayRevision ? { gatewayRevision } : {}),
     ...(gatewayOnDisk ? { gatewayCodeChanged: gatewayOnDisk !== gatewayRevision } : {}),
     usage: json(t.usage),
@@ -384,7 +381,6 @@ export async function readAgentStatus(ctx, input) {
 export function turnHistory(ctx, input) {
   const { db, root } = ctx;
   const agent = findAgent(db, root, input.agentId, input.session);
-  const route = json(agent.route);
   const offset = input.offset ?? 0;
   if (!Number.isSafeInteger(offset) || offset < 0) throw Error('Choose a nonnegative turn offset.');
   const turns = listTurnHistory(db, agent.id, {
@@ -392,10 +388,9 @@ export function turnHistory(ctx, input) {
   });
   return {
     agentId: agent.id,
-    turns: turns.slice(0, 20).map(({ model, milliseconds, revision, ...turn }) => ({
+    turns: turns.slice(0, 20).map(({ revision, ...turn }) => ({
       ...turn,
       ...(revision ? { gateway_revision: revision } : {}),
-      ...(milliseconds === null ? {} : { harness: route.adapter || route.harness, model, longest_silence_seconds: milliseconds / 1000 }),
     })),
     ...(turns.length > 20 ? { next_offset: offset + 20 } : {}),
   };

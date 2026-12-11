@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY,agent TEXT NOT NULL,batc
 CREATE INDEX IF NOT EXISTS agents_by_root ON agents(root);
 CREATE INDEX IF NOT EXISTS turns_by_agent ON turns(agent,id);
 CREATE UNIQUE INDEX IF NOT EXISTS turns_by_batch ON turns(batch);
-CREATE TABLE IF NOT EXISTS run_owners(batch TEXT PRIMARY KEY,root TEXT NOT NULL,created INTEGER NOT NULL,pid INTEGER);
+CREATE TABLE IF NOT EXISTS run_owners(batch TEXT PRIMARY KEY,root TEXT NOT NULL,created INTEGER NOT NULL,pid INTEGER,owner_pid INTEGER,owner_start TEXT);
 CREATE INDEX IF NOT EXISTS run_owners_by_root ON run_owners(root);
 CREATE TABLE IF NOT EXISTS chat_returns(batch TEXT PRIMARY KEY,state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS native_tasks(root TEXT NOT NULL,session TEXT NOT NULL,native_id TEXT NOT NULL,
@@ -27,7 +27,6 @@ CREATE TABLE IF NOT EXISTS native_task_monitor_returns(turn INTEGER PRIMARY KEY)
 CREATE TABLE IF NOT EXISTS run_bases(batch TEXT PRIMARY KEY, origin TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "agent_worktrees"(agent TEXT PRIMARY KEY, space TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_evidence(turn_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS turn_silence(turn_id INTEGER PRIMARY KEY, model TEXT NOT NULL, milliseconds INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_gateway_revisions(turn_id INTEGER PRIMARY KEY, revision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS "agent_permissions"(id TEXT PRIMARY KEY,turn INTEGER NOT NULL,description TEXT NOT NULL,choices TEXT,decision TEXT);
 CREATE INDEX IF NOT EXISTS pending_agent_permissions ON agent_permissions(turn) WHERE decision IS NULL;

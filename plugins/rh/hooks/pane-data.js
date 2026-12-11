@@ -5,7 +5,7 @@ import { outcomeText } from '../agent-status.js';
 import { usageSummary } from './usage-text.js';
 import { pending } from './run-reading.js';
 import { gateway, publishQuota, startAgentAssignment, UnknownAgentStart, withinStartBudget } from './gateway.js';
-import { restoreReturns, watchReturn } from './work-returns.js';
+import { watchReturn } from './work-returns.js';
 import { S, redraw, setNotice } from './state.js';
 
 const trackedRuns = new Set();
@@ -210,11 +210,8 @@ export async function submitAssignments($, action, body, deadline) {
   }
   const items = deadline === undefined ? await gateway($, action, body) :
     await startAgentAssignment($, body, deadline).catch(error => {
-      if (error instanceof UnknownAgentStart && body.session && body.returnToChat)
-        void restoreReturns($).catch(async err => {
-          try { await $.ui.log('rh-mod: restore returns: ' + String(err?.message || err), {to:'debug'}); }
-          catch { /* Debug log is optional. */ }
-        });
+      if (error instanceof UnknownAgentStart && body.session && body.returnToChat && body.requestId)
+        watchReturn($, body.session, body.requestId, [{ state: 'running' }], true);
       throw error;
     });
   if (!Array.isArray(items)) return items; // A correction to a running turn does not launch anything.

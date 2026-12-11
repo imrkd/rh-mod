@@ -6,7 +6,7 @@ import { watchReturn } from './work-returns.js';
 import { startQuietly } from './agent-start-window.js';
 import {
   attachTask, beginOpening, endOpening, logNative, nativeBinding, newRun,
-  rememberStartedBinding, restoreSavedReturns,
+  rememberStartedBinding,
 } from './native-tasks.js';
 
 export const startBudgetMs = 6500;
@@ -107,8 +107,7 @@ export async function submitSingleAgent($, action, body, {next,deadline} = {}) {
   const [agent] = result;
   // A retried tool-use ID must not attach to a different, newer turn.
   if (body.requestId && agent.receipt !== body.requestId) return {result};
-  try { watchReturn($,session,agent.receipt,result,true); }
-  catch { restoreSavedReturns($); }
+  watchReturn($,session,agent.receipt,result,true);
   const nativeId = await attachNativeTask($,{session,root,agent,prompt:body.message,next});
   return {result,nativeId};
 }

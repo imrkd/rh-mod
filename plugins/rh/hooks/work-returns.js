@@ -1,6 +1,6 @@
 import { announceFinish, announceQuestion } from './finish-notices.js';
 import { toolAgentReference } from './run-reading.js';
-import { gateway, showNodeHelpOnce } from './gateway.js';
+import { gateway } from './gateway.js';
 import { pending } from './run-reading.js';
 import { askPermission, permissionDialogOpen } from './permissions.js';
 import { isSecretQuestion, questionHandoff, secretQuestionHandoff } from './question-handoff.js';
@@ -12,18 +12,11 @@ const waiting = new Map();
 const shownPermissions = new Map();
 const readFailures = new Map();
 const answerReadAttempts = 3;
-const maxRestoreAttempts = 5;
-const isNodeHelp = error => /Node\.js 22\.13/.test(String(error?.message || error));
 let probesRemaining = 0;
 let timer;
 let checking = false;
 let interval = 1200;
 let blockSession;
-let restoreTimer;
-let restoreSession;
-let restoreAttempts = 0;
-let restoring;
-let restoreToken = 0;
 
 // In-process ownership only. A new host can still claim a saved, pending receipt.
 const nativeReturns = new Map();
@@ -44,18 +37,7 @@ export function forgetReturn(session, requestId) {
   readFailures.delete(requestId);
 }
 
-function cancelRestoreRetry(session) {
-  if (session !== undefined && restoreSession !== session) return;
-  restoreToken++;
-  restoreTimer?.cancel();
-  restoreTimer = undefined;
-  restoreSession = undefined;
-  restoreAttempts = 0;
-  restoring = undefined;
-}
-
 export function resetWorkReturns() {
-  cancelRestoreRetry();
   waiting.clear();
   shownPermissions.clear();
   readFailures.clear();
@@ -68,7 +50,6 @@ export function resetWorkReturns() {
 }
 
 export function forgetReturns(session) {
-  cancelRestoreRetry(session);
   for (const id of waiting.keys()) forgetReturn(session,id);
   for (const [key, owner] of nativeReturns) if (owner.session === session) nativeReturns.delete(key);
   for (const [id, request] of shownPermissions)
@@ -80,55 +61,6 @@ export function forgetReturns(session) {
     interval = 1200;
     probesRemaining = 0;
   }
-}
-
-export async function restoreReturns($, isRetry = false) {
-  const session = await $.session.id();
-  if (!session) return;
-  if (isRetry && restoreSession !== session) return;
-  if (restoreSession && restoreSession !== session) cancelRestoreRetry();
-  if (restoring && restoreSession === session) return restoring;
-  if (!isRetry && restoreTimer && restoreSession === session) return;
-  const attempt = isRetry ? restoreAttempts + 1 : 1;
-  const token = restoreToken;
-  restoreSession = session;
-  const work = (async () => {
-    try {
-      const requests = await gateway($, 'chat-return', { action: 'list', session });
-      if (token !== restoreToken || (await $.session.id()) !== session) return;
-      cancelRestoreRetry(session);
-      for (const id of requests) waiting.set(id, session);
-      // If no receipt remains to drive the poll, a reloaded host may still owe
-      // a cancellation or withdrawal. Only keep polling while it has one open.
-      if (!requests.length && await syncAgentBlocks($, session, []).catch(() => false)) blockSession = session;
-      schedule($);
-    } catch (error) {
-      if (token !== restoreToken) return;
-      showNodeHelpOnce($, error);
-      if (isNodeHelp(error) || attempt >= maxRestoreAttempts) {
-        cancelRestoreRetry(session);
-        return;
-      }
-      if ((await $.session.id().catch(() => '')) !== session) {
-        cancelRestoreRetry(session);
-        return;
-      }
-      // Losing the local store at startup should not prevent Claude from opening.
-      const delay = Math.min(5000 * 2 ** (attempt - 1), 60000);
-      restoreTimer?.cancel();
-      restoreAttempts = attempt;
-      const nextTimer = $.clock.after(delay, async () => {
-        if (restoreTimer !== nextTimer) return;
-        restoreTimer = undefined;
-        if ((await $.session.id().catch(() => '')) === session) await restoreReturns($, true);
-      });
-      restoreTimer = nextTimer;
-    } finally {
-      if (restoring === work) restoring = undefined;
-    }
-  })();
-  restoring = work;
-  return work;
 }
 
 export function watchReturn($, session, requestId, agents, fromPane = false) {

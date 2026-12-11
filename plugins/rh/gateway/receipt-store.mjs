@@ -54,11 +54,17 @@ export function getRunBase(db, batch) {
   return parseJson(db.prepare('SELECT origin FROM run_bases WHERE batch=?').get(batch)?.origin);
 }
 
-export function insertReceipt(db, { project, requestId, digest, batch, session, returnToChat, at }) {
+export function insertReceipt(db, { project, requestId, digest, batch, session, returnToChat, at, ownerPid = null, ownerStart = null }) {
   db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(project, requestId, digest, batch);
   if (session) db.prepare('INSERT INTO receipt_owners VALUES(?,?,?)').run(project, requestId, session);
   if (session && returnToChat) db.prepare("INSERT INTO chat_returns VALUES(?,'pending')").run(batch);
-  db.prepare('INSERT INTO run_owners(batch,root,created) VALUES(?,?,?)').run(batch, project, at);
+  db.prepare('INSERT INTO run_owners(batch,root,created,owner_pid,owner_start) VALUES(?,?,?,?,?)')
+    .run(batch, project, at, ownerPid, ownerStart);
+}
+
+export function getRunOwner(db, batch) {
+  const row = db.prepare('SELECT owner_pid,owner_start FROM run_owners WHERE batch=?').get(batch);
+  return row?.owner_pid ? { ownerPid: row.owner_pid, ownerStart: row.owner_start || null } : null;
 }
 
 export function claimRunOwner(db, batch, root, pid) {

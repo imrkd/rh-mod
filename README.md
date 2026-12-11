@@ -63,7 +63,7 @@ Open `/rh` to check connected accounts, external harnesses and current allowance
 
 ## Steering, follow-ups and named agents
 
-- **Detached runs and follow-ups:** agents run in detached local processes, so they keep working if you close the chat and deliver pending results when you reopen it. If a running agent sends no output for 15 minutes (outside active tool calls or prompts), rh-mod stops it automatically and marks any worktree edits as partial work.
+- **Session lifetime:** delegated agents live with the chat that started them. When the chat ends or Claude Code closes, rh-mod stops its running or waiting agents and keeps any worktree edits as partial work.
 - **Live steering vs. follow-up:** tell Claude in chat or use the agent's detail screen in **Agents** to adjust or continue work. Running Codex, OpenCode and Antigravity turns accept live corrections (**Steer**); any finished agent accepts follow-up turns (**Follow up**) on the same thread. Saved Claude accounts and turns waiting on a permission or question do not accept live corrections—resolve the prompt or wait for the turn to finish, then follow up or stop.
 - **Named agents:** open **Settings** (`/rh settings`) and choose **Add named agent ›** (or ask Claude to save one) to give a harness or account, exact model and effort level a short name such as `reviewer`. Use it in chat (`rh:reviewer`) or with `/rh ask reviewer <task>`. A named agent saves only the route and effort, with no instructions. If its harness or account becomes unavailable, disabled or signed out, it stays in **Settings** with a status note and is not offered for launch.
 

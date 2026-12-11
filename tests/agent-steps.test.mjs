@@ -389,11 +389,10 @@ test('finished, failed, stopped and reconciled turns clear their in-progress act
 test('setTurnActivity and stepLog do not write activity onto a terminal turn', () => {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE turns(id INTEGER PRIMARY KEY, state TEXT NOT NULL, error TEXT, ended INTEGER, event TEXT);
-    CREATE TABLE turn_silence(turn_id INTEGER PRIMARY KEY, model TEXT NOT NULL, milliseconds INTEGER NOT NULL);
     CREATE TABLE observations(turn_id, kind, event_key, body, at, UNIQUE(turn_id, kind, event_key));
     INSERT INTO turns(id, state, event) VALUES(1, 'running', 'Recording edits')`);
   const doing = () => db.prepare('SELECT event FROM turns WHERE id=1').get().event;
-  assert.equal(finishTurn(db, 1, { state: 'done', at: 1000, model: 'test', longestSilenceMs: 0 }), 1);
+  assert.equal(finishTurn(db, 1, { state: 'done', at: 1000 }), 1);
   assert.equal(doing(), null);
   setTurnActivity(db, 1, 'Recording edits');
   assert.equal(doing(), null);

@@ -122,13 +122,11 @@ export async function runCodexSession(route, request, events, signal) {
       if (response && !codexResponses.has(response)) {
         codexResponses.add(response);
         cancelAllPermissions();
-        events.modelResumed?.();
       }
       if (method === 'item/started' && p.item?.type === 'reasoning') events.steps?.thinking();
       if (method === 'item/fileChange/patchUpdated') rememberFileChanges(p.itemId, p.changes);
       if (method === 'item/started' && p.item?.id) {
         if (p.item.type === 'fileChange') rememberFileChanges(p.item.id, p.item.changes);
-        if (codexToolTypes.has(p.item.type)) events.toolOpened?.(p.item.id);
         events.steps?.started(p.item.id, codexStep(p.item, roots));
       }
     }
@@ -140,7 +138,6 @@ export async function runCodexSession(route, request, events, signal) {
         fileChanges.delete(p.item.id);
         cancelPermissionsForTool(p.item.id);
       }
-      if (p.item?.id && codexToolTypes.has(p.item.type)) events.toolFinished?.(p.item.id);
       evidence.codex(p.item);
       if (p.item?.id) events.steps?.finished(p.item.id, codexResult(p.item));
       if (
@@ -165,12 +162,11 @@ export async function runCodexSession(route, request, events, signal) {
       codexUsage.onTurnCompleted(id);
       completions.set(id, p.turn);
       if (!turn && (!observedTurn || observedTurn === id)) codexStarted.resolve(id);
-      if (id === turn) { active = false; turnEnded.abort(); events.harnessEnded?.(); ended.resolve(p.turn); }
+      if (id === turn) { active = false; turnEnded.abort(); ended.resolve(p.turn); }
     }
   }
 
   function onOversized({ kind, method, params, bytes, reason }) {
-    events.harnessEvent?.();
     const p = params || {};
     const id = p.turnId || p.turn?.id;
     const currentId = turn || observedTurn;
@@ -178,11 +174,8 @@ export async function runCodexSession(route, request, events, signal) {
     recordOversized(events, bytes, method || kind, reason);
     if (!active) return;
     if (kind === 'unclassified') {
-      // It could have ended a tool, carried the answer, or settled a pending
-      // prompt. Keep reading and give a silent agent the normal idle deadline.
       answerGap = reason;
       answerGapItem = undefined;
-      events.outputUncertain?.(reason);
     }
     if (kind !== 'notification') return;
     if (method === 'turn/completed') {
@@ -196,7 +189,6 @@ export async function runCodexSession(route, request, events, signal) {
       (item.type === 'agentMessage' && item.phase !== 'commentary'))) {
       answerGap = reason + ' The final answer may be missing.';
       answerGapItem = item?.id;
-      events.outputUncertain?.(reason);
     }
     const step = item?.id ?? p.itemId;
     if (typeof step === 'string' && (codexToolTypes.has(item?.type) ||
@@ -204,14 +196,12 @@ export async function runCodexSession(route, request, events, signal) {
       if (method === 'item/started' || method === 'item/completed')
         events.steps?.started(step, codexStep(item, roots), { ifMissing: true });
       events.steps?.outputOmitted(step, bytes);
-      if (method === 'item/started') events.toolOpened?.(step);
       if (method === 'item/completed') {
         fileChanges.delete(step);
         cancelPermissionsForTool(step);
-        events.toolFinished?.(step);
         events.steps?.finished(step, { failed: ['failed', 'declined'].includes(item?.status) });
       }
-    } else if (method === 'item/completed' && codexToolTypes.has(item?.type)) events.outputUncertain?.(reason);
+    }
   }
 
   conn.attach({
@@ -264,7 +254,6 @@ export async function runCodexSession(route, request, events, signal) {
       if (!(error instanceof OversizedReply)) throw error;
       // The acknowledgement is not the only proof that Codex accepted this
       // prompt. Its turn notifications can identify the same turn.
-      events.outputUncertain?.(error.message);
       try {
         const id = await abortable(Promise.race([codexStarted.promise, ended.promise.then((t) => t.id)]));
         return { turn: { id } };
@@ -300,7 +289,6 @@ export async function runCodexSession(route, request, events, signal) {
       if (completionGap) throw lostResult(events, completionGap, messages.get(turn));
       throw error;
     }
-    events.harnessEnded?.();
     if (done.status !== 'completed')
       throw Error([requests.outcome(), done.error?.message].filter(Boolean).join(' · ') || 'Codex turn ' + done.status);
     const finalItem = [...(done.items || [])]

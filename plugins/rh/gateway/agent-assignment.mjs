@@ -28,8 +28,8 @@ import { followupSessionRefusal, needed, requireFollowupState } from './agent-el
 import { agentView, batchAgents, waitForAgents } from './agent-views.mjs';
 import { builtins, installedHarnesses } from './installed.mjs';
 import { recheckSignedOutHarness } from './model-list.mjs';
-import { isSecretQuestion } from './steering.mjs';
-import { turnOwner } from './steering.mjs';
+import { isSecretQuestion, turnOwner } from './steering.mjs';
+import { processStart } from './turn-lifecycle.mjs';
 import { startingPoint } from './worktrees.mjs';
 import { routeStep } from '../models.js';
 import { signedOutMessage } from '../signed-out.js';
@@ -145,6 +145,8 @@ async function schedule(ctx, action, input, project = ctx.root, expectedTurn) {
   if (prior) return prior;
   const timedAgentStart = action === 'start' && input.agentLaunch === true;
   if (timedAgentStart && !Number.isSafeInteger(input.acceptBefore)) throw Error('An Agent launch needs a deadline.');
+  const ownerPid = process.ppid > 1 ? process.ppid : null;
+  const ownerStart = ownerPid ? await processStart(ownerPid) : null;
   const route = action === 'start' ? await routeFor(ctx, input.route, await installedHarnesses()) : null;
   const batch = randomUUID();
   let directory = project, restart = false;
@@ -195,6 +197,7 @@ async function schedule(ctx, action, input, project = ctx.root, expectedTurn) {
       insertReceipt(db, {
         project, requestId, digest, batch,
         session: input.session, returnToChat: input.returnToChat, at: createdAt,
+        ownerPid, ownerStart,
       });
       return batch;
     };

@@ -19,7 +19,6 @@ import { applyDisabledHarnesses, isFirstPartyModel, modelAgentTypes, registerAge
 import { publishQuota } from '../plugins/rh/hooks/gateway.js';
 import { toolDefinitions } from '../plugins/rh/hooks/tool-definitions.js';
 import { startSession, systemPromptLine } from '../plugins/rh/hooks/session-hooks.js';
-import { restoreReturns } from '../plugins/rh/hooks/work-returns.js';
 import { gateway } from '../plugins/rh/hooks/gateway.js';
 import { catalogFor, isMonitorActive, loadAllowances, readClaudeAccounts, readLoop, resetPaneData, watch } from '../plugins/rh/hooks/pane-data.js';
 import { agentRowElapsed } from '../plugins/rh/hooks/meter.js';
@@ -1961,7 +1960,7 @@ test('native gateway waits fail fast on a missing record, bound a live-PID wait 
   db.prepare("INSERT INTO receipt_owners VALUES(?,'request','chat')").run(root);
   db.prepare("INSERT INTO turns(id,agent,batch,input,state,created) VALUES(1,'agent','batch','assignment','running',?)")
     .run(Date.now());
-  db.prepare("INSERT INTO run_owners VALUES('batch',?,?,?)").run(root,Date.now(),process.pid);
+  db.prepare("INSERT INTO run_owners(batch,root,created,pid) VALUES('batch',?,?,?)").run(root,Date.now(),process.pid);
   const waiting = wait('wait-native-return');
   assert.ifError(waiting.error);
   assert.equal(JSON.parse(waiting.stdout),null);
@@ -2269,7 +2268,7 @@ test('registered Agent worktree launches do not set strictIsolation so worktree.
   assert.equal(projStart.body.route.strictIsolation, undefined);
 });
 
-test('closing a busy chat before a queued native report reaches prompt.submit releases the receipt and delivers on reopen', async () => {
+test('closing a busy chat before a queued native report reaches prompt.submit marks the receipt saved', async () => {
   const f = fixture();
   await registerAgentTypes(f.host);
   await f.call(event);
@@ -2283,14 +2282,7 @@ test('closing a busy chat before a queued native report reaches prompt.submit re
 
   // The busy chat closes before prompt.submit runs.
   await f.end();
-  assert.equal(f.returns.get(event.tool_use_id), 'pending', 'closing before delivery must release the claim back to pending');
-
-  // Reopening the chat restores pending returns and delivers the result.
-  await restoreReturns(f.host);
-  await f.timer(1200)();
-  assert.equal(f.returns.get(event.tool_use_id), 'submitted');
-  assert.equal(f.prompts.length, 1);
-  assert.match(f.notes.join('\n'), /Queued while busy/);
+  assert.equal(f.returns.get(event.tool_use_id), 'saved', 'closing before delivery marks the receipt saved');
 });
 
 test('a follow-up whose native wake exceeds 4 seconds falls back to Monitor delivery', async () => {

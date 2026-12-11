@@ -306,8 +306,6 @@ test('clearing project history preserves other projects and request deduplicatio
   await assert.rejects(call('project-history', {confirm:preview.token}), /active assignments before/);
   db.prepare("UPDATE turns SET state='done' WHERE id=?").run(ownTurn);
   const requestsBefore = (await events()).length;
-  const silence = db.prepare('SELECT milliseconds FROM turn_silence WHERE turn_id=?');
-  assert(silence.get(ownTurn));
   const recordNotice = db.prepare('INSERT INTO agent_block_notices(id,turn,cleared) VALUES (?,?,1)');
   const recordMonitor = db.prepare('INSERT INTO native_task_monitor_returns(turn) VALUES (?)');
   for (const turn of [ownTurn, other.turnId]) {
@@ -326,15 +324,12 @@ test('clearing project history preserves other projects and request deduplicatio
   assert.equal(cleared.cleared, 2);
   assert.deepEqual(await call('list'), []);
   assert.equal((await call('usage')).turns, 0);
-  assert.deepEqual(await call('chat-return', {action:'list', session:'owner'}), []);
   assert.deepEqual(await call('completion', {requests:['shared-id'],session:'owner'}), {requestId:'shared-id',cleared:true});
   await assert.rejects(call('start', {...request, route:{...step,workspace:'worktree'}}), /history.*cleared/);
   await assert.rejects(call('followup', follow), /history.*cleared/);
   assert.equal((await events()).length, requestsBefore);
   assert.equal(db.prepare('SELECT count(*) n FROM observations WHERE turn_id=?').get(ownTurn).n, 0);
   assert.equal(db.prepare('SELECT count(*) n FROM turn_evidence WHERE turn_id=?').get(ownTurn).n, 0);
-  assert.equal(silence.get(ownTurn), undefined);
-  assert(silence.get(other.turnId));
   for (const table of ['agent_block_notices', 'native_task_monitor_returns'])
     assert.deepEqual(db.prepare(`SELECT turn FROM ${table}`).all().map(row => row.turn), [other.turnId]);
   assert.deepEqual(db.prepare('SELECT turn FROM native_tasks').all().map(row => row.turn), [other.turnId]);
@@ -498,14 +493,11 @@ test('a fresh chat process recovers only its own pending returns and two readers
   const [j] = await call('start', req);
   const op = (action, owner = session) =>
     call('chat-return', { session: owner, requestId, action });
-  assert.deepEqual(await op('list', 'other-chat'), []);
   assert.deepEqual(await op('claim', 'other-chat'), { claimed: false });
   assert.equal(await call('completion', { session: 'other-chat', requests: [requestId] }), null);
-  assert.deepEqual(await op('list'), [requestId]);
   const claims = await Promise.all([op('claim'), op('claim')]);
   assert.deepEqual(claims.map((v) => v.claimed).sort(), [false, true]);
-  // Crash in the ambiguous host-submit window. Another process never submits it again.
-  assert.deepEqual(await op('list'), []);
+  // A second claim while offering cannot submit it again.
   assert.equal((await op('claim')).claimed, false);
   const recovered = await call('status', { agentId: j.id });
   assert.equal(recovered.returnState, 'offering');
@@ -515,7 +507,6 @@ test('a fresh chat process recovers only its own pending returns and two readers
   assert.equal((await call('status', { agentId: j.id })).returnState, 'submitted');
   await call('start', { ...req, requestId: 'inline', inlineResult: true });
   await call('start', { ...req, requestId: 'native-subagent', returnToChat: false });
-  assert.deepEqual(await op('list'), []);
   assert.equal((await events()).filter((e) => e.method === 'session/prompt').length, 3);
 });
 
@@ -1099,7 +1090,6 @@ test('a failed Agent runner spawn leaves no pending return or recoverable start'
   env.NODE_OPTIONS = '--import=' + pathToFileURL(preload).href;
   const req = agentLaunch('failed-spawn');
   assert.match((await call('start', req)).refused, /ENOENT/);
-  assert.deepEqual(await call('chat-return', { session: 'owner', action: 'list' }), []);
   assert.equal(await call('agent-start-status', { ...req, acceptBefore: Date.now() - 1 }), null);
   assert.deepEqual(await events(), []);
 });
@@ -1441,7 +1431,6 @@ test('a chat sees and answers its agents after Claude changes into a project sub
   db.prepare("UPDATE turns SET state='done', ended=?, reply='Complete' WHERE id IN (?,?)").run(now+1,antigravity.turn,codex.turn);
   assert.deepEqual(await call('active-loop',{session}),[]);
   assert.deepEqual((await call('active-loop',{session,runs:[antigravity.batch]})).map(j=>j.state),['done']);
-  assert.deepEqual(await call('chat-return',{session,action:'list'}),[codex.request,antigravity.request]);
   const [returned] = (await call('completion',{session,requests:[antigravity.request]})).agents;
   assert.equal(returned.answer,'Complete');
   assert.equal((await call('chat-return',{session,action:'claim',requestId:antigravity.request})).claimed,true);

@@ -56,9 +56,10 @@ export function register(on) {
   on('prompt.submit', ($, e, next) =>
     withPersonActions($, e, e => finishNotice($, e, next) ?? next(e))).catch(catchFinishNotice);
   on('session.end', async ($, e, next) => {
+    const ending = e.sessionId || activeSessionId;
     sessionState = 'ended';
     activeSessionId = undefined;
-    await endSession($, e.sessionId);
+    await endSession($, ending);
     return next(e);
   });
   on('ui.close', { id: PANE }, paneClosed);

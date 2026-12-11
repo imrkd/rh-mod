@@ -776,20 +776,6 @@ test('Claude startup names a stalled get_settings before sending the prompt', as
   assert(!(await log(work)).some(r => r.sid), 'the prompt was not sent');
 });
 
-test('an agent on a Claude account stops when a new model request goes silent after a lost tool result', async t => {
-  const {main, work, call, link, log, env} = await fixture(t, true);
-  const id = await link(work, 'Quiet Claude');
-  const clock = join(main, 'idle-clock.mjs');
-  await writeFile(clock, 'const timer=globalThis.setTimeout; globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===900000?1500:ms,...args);');
-  const [agent] = await call('start', {
-    message:'fixture:lost-tool', route:{harness:'Quiet Claude', profileId:id, model:'sonnet', workspace:'project'},
-    waitMs:8000,
-  }, {NODE_OPTIONS:env.NODE_OPTIONS + ' --import=' + clock});
-  assert.equal(agent.state, 'failed', agent.error);
-  assert.equal(agent.error, 'The agent sent nothing for 15 minutes and was stopped.');
-  assert((await log(work)).some(r => r.sid));
-});
-
 test('stopping during a Claude model picker call kills its subprocess', async t => {
   const {work, call, link, log} = await fixture(t, true);
   const id = await link(work, 'Picker Claude');

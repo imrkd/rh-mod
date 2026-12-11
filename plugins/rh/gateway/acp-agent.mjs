@@ -95,38 +95,28 @@ export async function runAcpSession(route, request, events, signal, editorSettin
   const { handleRequest, cancelPermission, cancelPermissionsForTool, cancelAllPermissions } = requests;
 
   function onOversized({ kind, method, params, bytes, reason }) {
-    events.harnessEvent?.();
     const p = params || {};
     if (session && p.sessionId && p.sessionId !== session) return;
     recordOversized(events, bytes, method || kind, reason);
     if (!active) return;
     if (kind === 'unclassified') {
-      // It could have ended a tool, carried the answer, or settled a pending
-      // prompt. Keep reading and give a silent agent the normal idle deadline.
       answerGap = reason;
-      events.outputUncertain?.(reason);
     }
     if (kind !== 'notification' || method !== 'session/update') return;
     const u = p.update;
     if (u?._meta?.['opencode/child-session']) return;
     if (!u?.sessionUpdate || u.sessionUpdate === 'agent_message_chunk') {
       answerGap = reason + ' Part of the final answer may be missing.';
-      events.outputUncertain?.(reason);
     } else if (['tool_call', 'tool_call_update'].includes(u.sessionUpdate)) {
       const step = u.toolCallId;
-      if (typeof step !== 'string') {
-        events.outputUncertain?.(reason);
-        return;
-      }
+      if (typeof step !== 'string') return;
       events.steps?.started(step, acpStep({ ...toolCalls.get(step), ...u }, roots), { ifMissing: true });
       events.steps?.outputOmitted(step, bytes);
       if (['completed', 'failed', 'cancelled', 'rejected'].includes(u.status)) {
         cancelPermissionsForTool(step);
         toolCalls.delete(step);
-        events.toolFinished?.(step);
         events.steps?.finished(step, { failed: u.status !== 'completed' });
-      } else if (u.status) events.toolOpened?.(step);
-      else events.outputUncertain?.(reason); // The discarded suffix might have ended this tool.
+      }
     }
   }
 
@@ -150,13 +140,11 @@ export async function runAcpSession(route, request, events, signal, editorSettin
       if (u._meta?.['opencode/child-session']) return;
       if (['agent_message_chunk', 'agent_thought_chunk'].includes(u.sessionUpdate)) {
         cancelAllPermissions();
-        events.modelResumed?.();
       }
       if (['tool_call', 'tool_call_update'].includes(u.sessionUpdate) && u.toolCallId) {
         if (['completed', 'failed', 'cancelled', 'rejected'].includes(u.status)) {
           cancelPermissionsForTool(u.toolCallId);
-          events.toolFinished?.(u.toolCallId);
-        } else if (u.sessionUpdate === 'tool_call' || ['pending', 'in_progress'].includes(u.status)) events.toolOpened?.(u.toolCallId);
+        }
       }
       if (['agent_message_chunk', 'tool_call', 'tool_call_update'].includes(u.sessionUpdate))
         accept();
@@ -243,7 +231,6 @@ export async function runAcpSession(route, request, events, signal, editorSettin
     }
     active = false;
     turnEnded.abort();
-    events.harnessEnded?.();
     if (result.stopReason !== 'end_turn')
       throw Error(
         requests.outcome() ||

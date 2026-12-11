@@ -219,15 +219,6 @@ test('Antigravity editor respects an explicit agentMode in settings.json', async
   ]);
 });
 
-test('Antigravity editor model output restarts the idle clock after a missing tool end', async t => {
-  const {agent, method, events} = await runAssignment(t, defaultProject, 'default', 'project', 'lost-tool');
-  assert.equal(method, 'session/prompt');
-  assert.equal(agent.state, 'failed');
-  assert.equal(agent.error, 'The agent sent nothing for 15 minutes and was stopped.');
-  const later = events.slice(events.findIndex(e => e.method === 'session/prompt') + 1);
-  assert.deepEqual(later.map(e => e.method), ['session/cancel', 'session/close']);
-});
-
 for (const [reason, recorded] of [['missing',null], ['mismatched',otherProject]]) {
   test('a ' + reason + ' Antigravity project binding sends the assignment only to the native CLI', async t => {
     const {agent, method, events} = await runAssignment(t, recorded);

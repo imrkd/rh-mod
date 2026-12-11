@@ -89,7 +89,7 @@ export async function install(base, repo, env, writer = false) {
 }
 
 // Drive stock Claude Code through one scripted conversation in a pseudo-terminal and check what it did.
-export async function record(base, repo, env, profile, { writer = false, restartHost = false } = {}) {
+export async function record(base, repo, env, profile, { writer = false } = {}) {
   const audit = join(base, 'claude-events.jsonl');
   const database = join(env.RH_MOD_HOME, 'activity.sqlite');
   const first = (sql) => query(database, sql)[0];
@@ -99,17 +99,9 @@ export async function record(base, repo, env, profile, { writer = false, restart
   if (directEdit) writer = 'agy';
   let prompt = writer ? write(writer) : REVIEW;
   if (directEdit) prompt = 'Have agy add body matching to search.mjs in this project.';
-  // Everything every host wrote. A restarted host continues the same capture.
-  const earlier = [];
   const debug = join(base, 'native.log');
   let host = openHost('--debug-file',debug);
-  const captured = () => Buffer.concat([...earlier, ...(host ? [host.raw()] : [])]);
-
-  const closeHost = async () => {
-    await host.kill('SIGKILL');
-    earlier.push(host.raw());
-    host = null;
-  };
+  const captured = () => host ? host.raw() : Buffer.alloc(0);
 
   const expect = async (prefix) => {
     const until = Date.now() + 62000;
@@ -188,30 +180,6 @@ export async function record(base, repo, env, profile, { writer = false, restart
     }
     await expect('GLM is reviewing');
     snapshot('01-delegate');
-    if (restartHost) {
-      const [session, state] = first('SELECT o.session,c.state FROM receipt_owners o JOIN receipts r USING(root,op) JOIN chat_returns c USING(batch)');
-      assert.equal(state, 'pending');
-      await closeHost();
-      // The first host is gone. Its agent must finish independently and retain its answer.
-      for (let attempt = 0; attempt < 300; attempt++) {
-        if (first('SELECT state FROM turns')?.[0] === 'done') break;
-        await sleep(100);
-      }
-      assert.deepEqual(first('SELECT state FROM turns'), ['done']);
-      assert.deepEqual(first('SELECT state FROM chat_returns'), ['pending']);
-      host = openHost('--resume', session);
-      await expect(FINDING);
-      const screen = await host.text();
-      writeFileSync(join(base,'restored-finish.txt'),screen);
-      assert.match(screen, /Monitor event:/);
-      assert.deepEqual(first('SELECT state FROM chat_returns'), ['submitted']);
-      assert.deepEqual(first('SELECT count(*) FROM turns'), [1]);
-      assert.deepEqual(first("SELECT count(*) FROM observations WHERE kind='dispatching'"), [1]);
-      const answers = lines(audit).map((event) => event.output.text ?? '');
-      assert.equal(answers.filter((answer) => answer.startsWith(FINDING)).length, 1);
-      console.log('PASS · Killed stock Claude Code during a delegated turn. Stock OpenCode finished with its host offline. Resuming the same chat returned one finding without another user prompt or agent dispatch.');
-      return;
-    }
     await say(WORK);
     await expect('Open on the project hub');
     snapshot('02-work');
@@ -243,7 +211,7 @@ export async function record(base, repo, env, profile, { writer = false, restart
 }
 
 // Set up the fixture project and model endpoints under `base`, then run the walkthrough, scripted or by hand.
-export async function rehearse(base, interactive, { writer = false, restartHost = false } = {}) {
+export async function rehearse(base, interactive, { writer = false } = {}) {
   const agentBinary = writer === 'agy-project' ? 'agy' : writer ? writer.toLowerCase() : 'opencode';
   for (const binary of ['node', 'claude', agentBinary])
     if (!which(binary)) throw Error('Install ' + binary + ' to use the no-cost walkthrough.');
@@ -260,13 +228,12 @@ export async function rehearse(base, interactive, { writer = false, restartHost 
       if (result.error) throw result.error;
       if (result.status !== 0) throw Error('claude exited ' + (result.status ?? result.signal));
     } else {
-      await record(base, repo, env, profile, { writer, restartHost });
+      await record(base, repo, env, profile, { writer });
     }
   });
 }
 
-const USAGE = 'usage: review-journey.mjs [-h] [--record RECORD] [--interactive | --writer [{OpenCode,agy,agy-project}] | '
-  + '--restart-host]';
+const USAGE = 'usage: review-journey.mjs [-h] [--record RECORD] [--interactive | --writer [{OpenCode,agy,agy-project}]]';
 
 function usageError(message) {
   console.error(`${USAGE}\nreview-journey.mjs: error: ${message}`);
@@ -282,7 +249,6 @@ async function main() {
   try {
     ({ values } = parseArgs({ args, options: {
       record: { type: 'string' }, interactive: { type: 'boolean' }, writer: { type: 'string' },
-      'restart-host': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' } } }));
   } catch (error) {
     usageError(error.message);
@@ -292,16 +258,15 @@ async function main() {
       + '  --record RECORD       Keep the native terminal captures in a new directory\n'
       + '  --interactive         Open the local walkthrough in your terminal\n'
       + '  --writer [{OpenCode,agy,agy-project}]\n'
-      + '                        Exercise a native edit in a private worktree, or directly in the fixture checkout with agy-project.\n'
-      + '  --restart-host        Kill Claude during a review, let its agent finish offline, then resume the original chat.\n' );
+      + '                        Exercise a native edit in a private worktree, or directly in the fixture checkout with agy-project.\n');
     return;
   }
-  const modes = ['interactive', 'writer', 'restart-host'].filter((name) => values[name] !== undefined);
+  const modes = ['interactive', 'writer'].filter((name) => values[name] !== undefined);
   if (modes.length > 1) usageError(`argument --${modes[1]}: not allowed with argument --${modes[0]}`);
   if (values.writer !== undefined && !WRITERS.includes(values.writer))
     usageError(`argument --writer: invalid choice: ${inspect(values.writer)} (choose from ${WRITERS.join(', ')})`);
   const interactive = Boolean(values.interactive);
-  const options = { writer: values.writer ?? false, restartHost: Boolean(values['restart-host']) };
+  const options = { writer: values.writer ?? false };
   if (values.record) {
     const target = resolve(values.record);
     if (existsSync(target)) throw Error('The recording directory already exists: ' + target);

@@ -32,7 +32,7 @@ export function deleteProjectHistory(db, root) {
     (SELECT op FROM receipts WHERE root=? AND batch IN (${batches}))`).run(root, root, root);
   db.prepare(`UPDATE receipts SET batch='cleared' WHERE root=? AND batch IN (${batches})`).run(root, root);
   for (const [column, tables] of [
-    ['turn_id', ['turn_evidence', 'turn_silence', 'turn_gateway_revisions', 'observations']],
+    ['turn_id', ['turn_evidence', 'turn_gateway_revisions', 'observations']],
     ['turn', ['agent_permissions', 'agent_permission_targets', 'turn_instructions', 'agent_questions', 'agent_block_notices', 'native_task_monitor_returns']],
   ]) {
     for (const table of tables) db.prepare(`DELETE FROM ${table} WHERE ${column} IN (${selected})`).run(root);

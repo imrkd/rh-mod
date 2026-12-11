@@ -33,14 +33,7 @@ export async function openHarnessSession({ adapter, argv, args, env, root, bare,
   };
   const ended = deferred(),
     cancelled = deferred();
-  const conn = new class extends JsonRpcConnection {
-    receive(line) {
-      // The framer has already discarded blank lines. Count complete protocol
-      // messages, including replies and notifications we do not display.
-      super.receive(line);
-      if (!this.closed) events.harnessEvent?.();
-    }
-  }(child.stdout, child.stdin, {
+  const conn = new JsonRpcConnection(child.stdout, child.stdin, {
     bare,
     onEnd: () => {
       // Give child exit/close a brief moment so exit status and stderr populate closeReason.
@@ -62,7 +55,6 @@ export async function openHarnessSession({ adapter, argv, args, env, root, bare,
     cancelled.reject(Error('Stopped.'));
   };
   child.stderr.on('data', (buf) => {
-    events.harnessEvent?.();
     stderr = (stderr + buf.toString()).slice(-1400);
   });
   conn.onClose = (reason) => {
@@ -88,7 +80,6 @@ export async function openHarnessSession({ adapter, argv, args, env, root, bare,
   async function close(beforeEnd) {
     closed = true;
     clearTimeout(endTimer);
-    events.harnessEnded?.();
     turnEnded.abort();
     events.steering?.(undefined);
     signal.removeEventListener('abort', stop);
