@@ -43,7 +43,7 @@ test('The gateway adds a table this build introduces and refuses one it does not
   const db = project.database();
   const tableNames = db.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name IN
     ('agent_block_notices','disabled_harnesses','native_task_monitor_returns','preferences','turn_request_input') ORDER BY name`).all();
-  assert.deepEqual(tableNames.map(row => row.name), ['agent_block_notices', 'disabled_harnesses', 'native_task_monitor_returns']);
+  assert.deepEqual(tableNames.map(row => row.name), ['agent_block_notices', 'disabled_harnesses']);
   // A store made before a build added a table lacks it. Nothing stored has to change.
   db.exec('DROP TABLE agent_block_notices');
   db.exec('DROP TABLE disabled_harnesses');

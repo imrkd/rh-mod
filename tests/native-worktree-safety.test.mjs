@@ -704,7 +704,6 @@ test('runner runs tidy before marking done so store_locks is clear immediately o
     agentLaunch: true,
     session: 'owner',
     returnToChat: true,
-    inlineResult: false,
     requestId: 'runner-tidy-order',
     summary: 'Inspect files',
     message: 'Inspect files.',

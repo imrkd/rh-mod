@@ -28,17 +28,13 @@ export function projectHistory(db, root, confirmation) {
 export function deleteProjectHistory(db, root) {
   // Keep only request deduplication data so a retry from an old chat cannot
   // launch a second agent after its reply has been cleared.
-  db.prepare(`DELETE FROM receipt_owners WHERE root=? AND op IN
-    (SELECT op FROM receipts WHERE root=? AND batch IN (${batches}))`).run(root, root, root);
-  db.prepare(`UPDATE receipts SET batch='cleared' WHERE root=? AND batch IN (${batches})`).run(root, root);
+  db.prepare(`UPDATE receipts SET batch='cleared', session=NULL WHERE root=? AND batch IN (${batches})`).run(root, root);
   for (const [column, tables] of [
-    ['turn_id', ['turn_evidence', 'turn_gateway_revisions', 'observations']],
-    ['turn', ['agent_permissions', 'agent_permission_targets', 'turn_instructions', 'agent_questions', 'agent_block_notices', 'native_task_monitor_returns']],
+    ['turn_id', ['turn_evidence', 'observations']],
+    ['turn', ['agent_permissions', 'agent_permission_targets', 'turn_instructions', 'agent_questions', 'agent_block_notices']],
   ]) {
     for (const table of tables) db.prepare(`DELETE FROM ${table} WHERE ${column} IN (${selected})`).run(root);
   }
-  for (const table of ['chat_returns', 'run_bases'])
-    db.prepare(`DELETE FROM ${table} WHERE batch IN (${batches})`).run(root);
   for (const table of ['agent_worktrees', 'session_cost', 'turns'])
     db.prepare(`DELETE FROM ${table} WHERE agent IN (${agentIds})`).run(root);
   db.prepare('DELETE FROM native_tasks WHERE root=?').run(root);

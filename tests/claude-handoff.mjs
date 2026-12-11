@@ -267,9 +267,9 @@ ${waiter}
       try { return db.prepare(sql).all(); }
       finally { db.close(); }
     };
-    const nativeAddresses = () => existsSync(dbFile) ? readActivity(`SELECT n.native_id AS id,n.turn,n.agent,
-      m.turn IS NOT NULL AS viaMonitor FROM native_tasks n LEFT JOIN native_task_monitor_returns m ON m.turn=n.turn`) : [];
-    const returnStates = () => readActivity('SELECT state FROM chat_returns ORDER BY rowid').map(r => r.state);
+    const nativeAddresses = () => existsSync(dbFile) ? readActivity(`SELECT native_id AS id,turn,agent,
+      delivery='monitor' AS viaMonitor FROM native_tasks`) : [];
+    const returnStates = () => readActivity('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL ORDER BY id').map(r => r.state);
     const logText = () => readFileSync(join(base,'native.log'),'utf8');
     const noCarrierRequests = () => {
       const all = events(audit);
@@ -280,7 +280,7 @@ ${waiter}
     };
     const owner = () => {
       const db = activityDatabase();
-      try { return db.prepare('SELECT session FROM receipt_owners').get().session; }
+      try { return db.prepare('SELECT session FROM receipts WHERE session IS NOT NULL').get().session; }
       finally { db.close(); }
     };
     const restart = async signal => {
@@ -508,7 +508,7 @@ ${waiter}
       if (monitorBusy) {
         const disposition = () => {
           const db = activityDatabase();
-          try { return db.prepare('SELECT state FROM chat_returns').get()?.state; }
+          try { return db.prepare('SELECT return_state AS state FROM turns WHERE return_state IS NOT NULL').get()?.state; }
           finally { db.close(); }
         };
         await terminal.waitFor(() => nativeAddresses().length === 1 && turns()[0]?.state === 'running',

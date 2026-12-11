@@ -4,9 +4,9 @@ import { sep } from 'node:path';
 // a permission dialog is open. Only the chat that owns a turn can see its blocks.
 const ownedBlocks = `WITH owned AS (
   SELECT t.id,t.state,j.route,j.brief,r.op AS requestId
-  FROM receipt_owners o JOIN receipts r ON r.root=o.root AND r.op=o.op
+  FROM receipts r
   JOIN turns t ON t.batch=r.batch JOIN agents j ON j.id=t.agent AND j.root=r.root
-  WHERE o.session=? AND (r.root=? OR instr(r.root,?)=1)
+  WHERE r.session=? AND (r.root=? OR instr(r.root,?)=1)
 ), running AS (
   SELECT id,requestId,coalesce(json_extract(route,'$.taskSummary'),substr(brief,1,100)) AS title,
     json_extract(route,'$.harness') AS harness FROM owned

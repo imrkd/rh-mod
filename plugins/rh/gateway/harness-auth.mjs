@@ -6,7 +6,7 @@ import { canonicalHarnessName } from '../models.js';
 import { signedOutMessage } from '../signed-out.js';
 
 export const harnessAuthSchema =
-  'CREATE TABLE IF NOT EXISTS harness_auth (harness TEXT PRIMARY KEY, status TEXT NOT NULL, checked INTEGER NOT NULL)';
+  'CREATE TABLE IF NOT EXISTS harness_auth (harness TEXT PRIMARY KEY)';
 
 export class SignedOutError extends Error {
   constructor(harness, options = {}) {
@@ -39,19 +39,16 @@ export function harnessAuth(db) {
     const harness = normalizeHarness(name);
     if (!harness) return;
     if (status === 'signed out') {
-      q(`INSERT INTO harness_auth VALUES(?,?,?) ON CONFLICT(harness)
-        DO UPDATE SET status=excluded.status, checked=excluded.checked`)
-        .run(harness, 'signed out', Date.now());
+      q('INSERT OR IGNORE INTO harness_auth(harness) VALUES(?)').run(harness);
     } else if (status === 'ready') {
       q('DELETE FROM harness_auth WHERE harness=?').run(harness);
     }
   };
   const isSignedOut = (name) => {
     const harness = normalizeHarness(name);
-    return Boolean(harness && q("SELECT 1 FROM harness_auth WHERE harness=? AND status='signed out'").get(harness));
+    return Boolean(harness && q('SELECT 1 FROM harness_auth WHERE harness=?').get(harness));
   };
   const listSignedOut = () =>
-    q("SELECT harness FROM harness_auth WHERE status='signed out' ORDER BY harness").all().map((row) => row.harness);
-  const clear = (name) => set(name, 'ready');
-  return { set, isSignedOut, listSignedOut, clear };
+    q('SELECT harness FROM harness_auth ORDER BY harness').all().map((row) => row.harness);
+  return { set, isSignedOut, listSignedOut };
 }

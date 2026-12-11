@@ -266,17 +266,15 @@ test('T2-5: retrying start or followup after a newer followup returns the receip
   assert.equal(live.state, 'running');
   assert.notEqual(live.turnId, turn1.turnId);
 
-  // Retrying the original start request must inspect turn 1 immediately (not wait on turn 2) and settle turn 1's inline return.
+  // Retrying the original start request must inspect turn 1 immediately (not wait on turn 2).
   const before = Date.now();
-  const [retried] = await project.call('start', { ...firstReq, inlineResult: true, waitMs: 2500 });
+  const [retried] = await project.call('start', { ...firstReq, waitMs: 2500 });
   const elapsed = Date.now() - before;
   assert.equal(retried.turnId, turn1.turnId, 'retried start must return turn 1, not newer turn 2');
   assert.equal(retried.state, 'done');
   assert.equal(retried.turns.at(-1).message, 'First turn');
   assert.equal(retried.turnCount, 1);
   assert.equal(retried.canFollowUp, false);
-  const chatReturn = project.database().prepare('SELECT state FROM chat_returns WHERE batch=?').get(turn1.run);
-  assert.equal(chatReturn?.state, 'inline');
   assert.ok(elapsed < 2000, 'retried finished turn must not wait for newer running turn');
 });
 

@@ -10,7 +10,7 @@ export function previewText(data, size, limit) {
 }
 
 export function listAgentTurns(db, agentId) {
-  return db.prepare('SELECT id,batch,state,created,started,ended,heartbeat,usage,context,event,error FROM turns WHERE agent=? ORDER BY id')
+  return db.prepare('SELECT id,batch,state,created,started,ended,heartbeat,usage,context,event,error,revision,return_state FROM turns WHERE agent=? ORDER BY id')
     .all(agentId);
 }
 
@@ -86,10 +86,10 @@ export function getTurnCompletionSummary(db, turnId, receiptRoot) {
 
 export function listTurnHistory(db, agentId, { inRoot, agentRoot, session = '', offset = 0 }) {
   return db.prepare(`SELECT t.id AS turn_id,t.state,substr(t.input,1,160) AS assignment,
-    substr(t.reply,1,160) AS answer,g.revision FROM turns t
-    LEFT JOIN turn_gateway_revisions g ON g.turn_id=t.id WHERE t.agent=? AND (? OR EXISTS (
-      SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-      WHERE r.batch=t.batch AND r.root=? AND o.session=?)) ORDER BY t.id DESC LIMIT 21 OFFSET ?`)
+    substr(t.reply,1,160) AS answer,t.revision FROM turns t
+    WHERE t.agent=? AND (? OR EXISTS (
+      SELECT 1 FROM receipts r
+      WHERE r.batch=t.batch AND r.root=? AND r.session=?)) ORDER BY t.id DESC LIMIT 21 OFFSET ?`)
     .all(agentId, Number(inRoot), agentRoot, session, offset);
 }
 
@@ -98,9 +98,9 @@ export function getBatchTurnsInRoot(db, batch, root) {
     WHERE t.batch=? AND j.root=? LIMIT 2`).all(batch, root);
 }
 
-export function insertQueuedTurn(db, { agentId, batch, input, at }) {
-  db.prepare("INSERT INTO turns(agent,batch,input,state,created) VALUES(?,?,?,'queued',?)")
-    .run(agentId, batch, input, at);
+export function insertQueuedTurn(db, { agentId, batch, input, at, returnState = null }) {
+  db.prepare("INSERT INTO turns(agent,batch,input,state,created,return_state) VALUES(?,?,?,'queued',?,?)")
+    .run(agentId, batch, input, at, returnState);
 }
 
 export function failQueuedBatch(db, batch, error, at) {
@@ -112,12 +112,9 @@ export function failQueuedTurn(db, turnId, error, at) {
 }
 
 export function startQueuedTurn(db, turnId, at, runnerRevision) {
-  const { changes } = db.prepare(
-    "UPDATE turns SET state='running',started=?,heartbeat=? WHERE id=? AND state IN ('queued')",
-  ).run(at, at, turnId);
-  if (changes && runnerRevision)
-    db.prepare('INSERT OR REPLACE INTO turn_gateway_revisions VALUES(?,?)').run(turnId, runnerRevision);
-  return changes;
+  return db.prepare(
+    "UPDATE turns SET state='running',started=?,heartbeat=?,revision=coalesce(?,revision) WHERE id=? AND state IN ('queued')",
+  ).run(at, at, runnerRevision || null, turnId).changes;
 }
 
 export function requestStopTurn(db, turnId, at) {
@@ -129,8 +126,7 @@ export function listActiveSessionTurns(db, root, session) {
   return db.prepare(`SELECT DISTINCT t.id FROM turns t
     JOIN agents j ON j.id=t.agent
     JOIN receipts r ON r.root=j.root AND r.batch=t.batch
-    JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-    WHERE o.session=? AND (j.root=? OR instr(j.root,?)=1)
+    WHERE r.session=? AND (j.root=? OR instr(j.root,?)=1)
       AND t.state IN ('queued','running')`).all(session, root, descendantPrefix(root));
 }
 
@@ -158,10 +154,6 @@ export function setTurnUsage(db, turnId, usage) {
 
 export function setTurnContext(db, turnId, context) {
   db.prepare('UPDATE turns SET context=? WHERE id=?').run(JSON.stringify(context), turnId);
-}
-
-export function getTurnGatewayRevision(db, turnId) {
-  return db.prepare('SELECT revision FROM turn_gateway_revisions WHERE turn_id=?').get(turnId)?.revision;
 }
 
 export function recordObservation(db, turnId, kind, key, body, at) {
@@ -207,14 +199,8 @@ export function getInstructionTurn(db, requestId) {
 
 export function claimAgentQuestion(db, root, session, questionId) {
   const changed = db.prepare(`UPDATE agent_questions SET announced=1 WHERE id=? AND announced=0 AND closed=0 AND answers IS NULL
-    AND turn IN (SELECT t.id FROM turns t JOIN receipts r ON r.batch=t.batch JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-    WHERE (r.root=? OR instr(r.root,?)=1) AND o.session=? AND t.state='running')`)
+    AND turn IN (SELECT t.id FROM turns t JOIN receipts r ON r.batch=t.batch
+    WHERE (r.root=? OR instr(r.root,?)=1) AND r.session=? AND t.state='running')`)
     .run(questionId, root, descendantPrefix(root), session);
   return Boolean(changed.changes);
-}
-
-export function claimInlineQuestion(db, questionId, turnId) {
-  const claimed = db.prepare('UPDATE agent_questions SET announced=1 WHERE id=? AND turn=? AND announced=0 AND closed=0 AND answers IS NULL')
-    .run(questionId, turnId);
-  return Boolean(claimed.changes);
 }

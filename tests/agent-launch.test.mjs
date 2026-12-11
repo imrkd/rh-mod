@@ -933,7 +933,6 @@ test('launch_unlisted_agent forwards an exact unlisted model and worktree reques
   assert.equal(body.message,e.prompt);
   assert.equal(body.summary,e.description);
   assert.equal(body.returnToChat,true);
-  assert.equal(body.inlineResult,false);
   assert.deepEqual(JSON.parse(launch.result),{agent_id:'agent-1',native_agent_id:f.agentId,
     harness:unlisted.harness,model:unlisted.model,state:'running'});
   assert.match(launch.context[0],/rh-mod agent ID.*agent-1/);
@@ -1956,8 +1955,7 @@ test('native gateway waits fail fast on a missing record, bound a live-PID wait 
     assert.match(missing.stdout,/"problem":"missing"/,missing.stderr);
   }
   db.prepare("INSERT INTO agents(id,root,brief,route) VALUES('agent',?,'assignment','{}')").run(root);
-  db.prepare("INSERT INTO receipts VALUES(?,'request','digest','batch')").run(root);
-  db.prepare("INSERT INTO receipt_owners VALUES(?,'request','chat')").run(root);
+  db.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,'request','digest','batch','chat')").run(root);
   db.prepare("INSERT INTO turns(id,agent,batch,input,state,created) VALUES(1,'agent','batch','assignment','running',?)")
     .run(Date.now());
   db.prepare("INSERT INTO run_owners(batch,root,created,pid) VALUES('batch',?,?,?)").run(root,Date.now(),process.pid);
@@ -1989,16 +1987,12 @@ test('receipt actions never run the Git maintenance of a fresh conversation', as
   const db = await openDatabase(join(root,'activity.sqlite'));
   try {
     db.prepare("INSERT INTO agents(id,root,brief,route) VALUES(?,?,'assignment','{}')").run(agentId,root);
-    db.prepare("INSERT INTO receipts VALUES(?,'request','digest','batch')").run(root);
-    db.prepare("INSERT INTO receipt_owners VALUES(?,'request','chat')").run(root);
-    db.exec("INSERT INTO chat_returns VALUES('batch','pending')");
-    db.prepare("INSERT INTO turns(id,agent,batch,input,state,created) VALUES(1,?,'batch','assignment','done',0)").run(agentId);
-    // An address saved before carrier tasks existed does not have a delivery marker.
-    db.prepare("INSERT INTO native_tasks VALUES(?,'chat','native-id',?,'request',1)").run(root,agentId);
+    db.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,'request','digest','batch','chat')").run(root);
+    db.prepare("INSERT INTO turns(id,agent,batch,input,state,created,return_state) VALUES(1,?,'batch','assignment','done',0,'pending')").run(agentId);
+    db.prepare("INSERT INTO native_tasks(root,session,native_id,agent,op,turn) VALUES(?,'chat','native-id',?,'request',1)").run(root,agentId);
     for (const turn of [2,3]) {
       const batch = 'batch-' + turn, request = 'request-' + turn;
-      db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(root,request,'digest',batch);
-      db.prepare("INSERT INTO receipt_owners VALUES(?,?,'chat')").run(root,request);
+      db.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,'chat')").run(root,request,'digest',batch);
       db.prepare("INSERT INTO turns(id,agent,batch,input,state,created) VALUES(?,?,?,'follow-up','done',0)").run(turn,agentId,batch);
     }
   } finally { db.close(); }

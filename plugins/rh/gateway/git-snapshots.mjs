@@ -125,8 +125,3 @@ export async function rawDiff(repo, from, to, findRenames = false) {
   if (row) throw Error('Git did not finish its change record.');
   return rows;
 }
-
-export const inspect = (path) => lstat(path).catch((error) => {
-  if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-  return null;
-});

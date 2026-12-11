@@ -298,7 +298,7 @@ export async function runCodexSession(route, request, events, signal) {
       throw lostResult(events, answerGap, messages.get(turn));
     const text = (answerGap ? finalItem?.text : messages.get(turn) || finalItem?.text) || '';
     if (!text.trim()) throw Error(requests.outcome() || 'Turn ended without an assistant answer.');
-    return { reply: text, usage: codexUsage.turnUsage(turn), context: null };
+    return { reply: text, usage: codexUsage.turnUsage(turn) };
   } catch (error) {
     if (active && !signal.aborted && conn.closed && error.message === conn.closeReason) {
       const partial = messages.get(turn);

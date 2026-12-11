@@ -20,7 +20,7 @@ import {
   startQueuedTurn,
   touchTurnHeartbeat,
 } from './turn-store.mjs';
-import { claimRunOwner, deleteRunOwner, getRunBase, getRunOwner } from './receipt-store.mjs';
+import { claimRunOwner, deleteRunOwner, getRunOwner } from './receipt-store.mjs';
 import {
   getPreviousTurnWithEvidence,
   getStoredSpace,
@@ -71,7 +71,7 @@ export async function work(ctx, batch) {
   if (!claimRunOwner(db, batch, root, process.pid)) return;
   const owner = getRunOwner(db, batch);
   const row = getTurnForRunner(db, batch, root);
-  if (row) await runTurn(ctx, row, getRunBase(db, batch), owner);
+  if (row) await runTurn(ctx, row, owner?.origin || null, owner);
   deleteRunOwner(db, batch, process.pid);
 }
 
@@ -239,7 +239,7 @@ async function runTurn(ctx, row, origin, owner) {
     }
     // Reclaim any OTHER already-merged worktrees BEFORE marking this turn done, so once callers
     // observe `done` this runner holds no store_locks and performs no background Git work.
-    await tidyProject(ctx, projectRoot, [], 0).catch(reportCleanup('tidyProject'));
+    await tidyProject(ctx, projectRoot, 0).catch(reportCleanup('tidyProject'));
     await tidyMergedProject(ctx, projectRoot, { exclude: [row.agentId] }).catch(reportCleanup('tidyMergedProject'));
     if (!finish('done')) throw Error('Stopped.');
   } catch (e) {

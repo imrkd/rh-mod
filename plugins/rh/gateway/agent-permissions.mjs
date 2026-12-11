@@ -428,8 +428,8 @@ const pendingSQL = `SELECT p.id,p.turn,p.description,p.choices,j.id AS agentId,r
     json_extract(j.route,'$.harness') AS agent
     FROM agent_permissions p JOIN agent_permission_targets x ON x.turn=p.turn
     JOIN turns t ON t.id=p.turn JOIN receipts r ON r.batch=t.batch
-    JOIN agents j ON j.id=t.agent LEFT JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-    WHERE (j.root=? OR (?<>'' AND instr(j.root,?)=1)) AND r.root=j.root AND coalesce(o.session,'')=? AND p.decision IS NULL
+    JOIN agents j ON j.id=t.agent
+    WHERE (j.root=? OR (?<>'' AND instr(j.root,?)=1)) AND r.root=j.root AND coalesce(r.session,'')=? AND p.decision IS NULL
     AND t.state='running' AND t.heartbeat>?`;
 
 function parsePendingChoices(raw) {

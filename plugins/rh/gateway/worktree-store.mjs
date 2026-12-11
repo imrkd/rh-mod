@@ -107,8 +107,8 @@ export function isUnfinishedTurnUnexamined(db, agentId, turnId) {
 export function listUnfinishedUnexaminedTurns(db, project, session = '') {
   return db.prepare(`SELECT t.id,t.agent FROM turns t JOIN agents j ON j.id=t.agent JOIN agent_worktrees w ON w.agent=t.agent
     WHERE (j.root=? OR (?<>'' AND instr(j.root,?)=1 AND EXISTS (
-      SELECT 1 FROM receipts r JOIN receipt_owners o ON o.root=r.root AND o.op=r.op
-      WHERE r.root=j.root AND r.batch=t.batch AND o.session=?)))
+      SELECT 1 FROM receipts r
+      WHERE r.root=j.root AND r.batch=t.batch AND r.session=?)))
       AND t.id=(SELECT MAX(id) FROM turns WHERE agent=t.agent)
       AND t.state IN ('stopped','failed','unknown') AND json_extract(w.space,'$.removed') IS NULL
       AND coalesce(json_extract(w.space,'$.examined'),0)<t.id
@@ -145,8 +145,8 @@ export function listUneditedFinishedAgents(db, root) {
 }
 
 export function listBoundNativeWorktrees(db, agentId) {
-  return db.prepare(`SELECT DISTINCT n.root,n.native_id,c.state AS delivery FROM native_tasks n
-    JOIN agents j ON j.id=n.agent AND j.root=n.root LEFT JOIN turns t ON t.id=n.turn LEFT JOIN chat_returns c ON c.batch=t.batch
+  return db.prepare(`SELECT DISTINCT n.root,n.native_id,t.return_state AS delivery FROM native_tasks n
+    JOIN agents j ON j.id=n.agent AND j.root=n.root LEFT JOIN turns t ON t.id=n.turn
     WHERE n.agent=? AND json_extract(j.route,'$.workspace')='worktree' AND NOT EXISTS (
       SELECT 1 FROM native_tasks other WHERE other.root=n.root AND other.native_id=n.native_id AND other.agent!=n.agent)`).all(agentId);
 }

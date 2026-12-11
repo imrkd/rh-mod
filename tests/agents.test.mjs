@@ -240,14 +240,12 @@ test('chat usage counts its own turns, including work outside recent project his
   try {
     const agent = db.prepare("INSERT INTO agents(id,root,brief,route) VALUES(?,?,'Other work',?)");
     const turn = db.prepare("INSERT INTO turns(agent,batch,input,state,created,started,ended,usage) VALUES(?,?,'','done',1,1,2,?)");
-    const receipt = db.prepare("INSERT INTO receipts(root,op,digest,batch) VALUES(?,?,'test',?)");
-    const owner = db.prepare('INSERT INTO receipt_owners(root,op,session) VALUES(?,?,?)');
+    const receipt = db.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,'test',?,?)");
     function seed(path, chat) {
       const id = randomUUID();
       agent.run(id, path, JSON.stringify({harness:'Codex'}));
       turn.run(id, id, JSON.stringify({inputTotal:1,output:0}));
-      receipt.run(path, id, id);
-      owner.run(path, id, chat);
+      receipt.run(path, id, id, chat);
     }
     for (let i = 0; i < 31; i++) seed(projectRoot, 'older-chat');
     seed(projectRoot + '-other', session);
@@ -307,15 +305,14 @@ test('clearing project history preserves other projects and request deduplicatio
   db.prepare("UPDATE turns SET state='done' WHERE id=?").run(ownTurn);
   const requestsBefore = (await events()).length;
   const recordNotice = db.prepare('INSERT INTO agent_block_notices(id,turn,cleared) VALUES (?,?,1)');
-  const recordMonitor = db.prepare('INSERT INTO native_task_monitor_returns(turn) VALUES (?)');
   for (const turn of [ownTurn, other.turnId]) {
     recordNotice.run('notice-' + turn, turn);
-    recordMonitor.run(turn);
   }
   for (const [record, cwd] of [[agent, root], [other, sibling]]) {
     const binding = await call('native-task', {action:'attach', session:'owner', nativeId:'native-task',
-      agentId:record.id, requestId:request.requestId, turnId:record.turnId}, cwd);
+      agentId:record.id, requestId:request.requestId, turnId:record.turnId, delivery:'monitor'}, cwd);
     assert.equal(binding.agentId, record.id);
+    assert.equal(binding.delivery, 'monitor');
   }
   // Merge the agent's branch so Settings Clear's non-explicit rule removes the clean merged worktree.
   execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@local.invalid', 'merge', '-q', '--no-edit', agent.work.worktreeBranch], { cwd: root });
@@ -330,8 +327,7 @@ test('clearing project history preserves other projects and request deduplicatio
   assert.equal((await events()).length, requestsBefore);
   assert.equal(db.prepare('SELECT count(*) n FROM observations WHERE turn_id=?').get(ownTurn).n, 0);
   assert.equal(db.prepare('SELECT count(*) n FROM turn_evidence WHERE turn_id=?').get(ownTurn).n, 0);
-  for (const table of ['agent_block_notices', 'native_task_monitor_returns'])
-    assert.deepEqual(db.prepare(`SELECT turn FROM ${table}`).all().map(row => row.turn), [other.turnId]);
+  assert.deepEqual(db.prepare('SELECT turn FROM agent_block_notices').all().map(row => row.turn), [other.turnId]);
   assert.deepEqual(db.prepare('SELECT turn FROM native_tasks').all().map(row => row.turn), [other.turnId]);
   assert.equal(await call('native-task', {action:'lookup', session:'owner', nativeId:'native-task'}), null);
   assert.deepEqual(await leftovers(root, dbFile), { registered: [], refs: [], worktrees: [], branches: [], removed: [] });
@@ -505,9 +501,8 @@ test('a fresh chat process recovers only its own pending returns and two readers
   assert.equal((await op('submitted', 'other-chat')).recorded, false);
   assert.equal((await op('submitted')).recorded, true);
   assert.equal((await call('status', { agentId: j.id })).returnState, 'submitted');
-  await call('start', { ...req, requestId: 'inline', inlineResult: true });
   await call('start', { ...req, requestId: 'native-subagent', returnToChat: false });
-  assert.equal((await events()).filter((e) => e.method === 'session/prompt').length, 3);
+  assert.equal((await events()).filter((e) => e.method === 'session/prompt').length, 2);
 });
 
 test('an assignment and follow-up settle their runner receipts', async (t) => {
@@ -639,13 +634,9 @@ test('agy accepts its CLI ID, display label and shortcut, and preserves an expli
 
 test('agy selects the model, then its thinking level, before the assignment and the follow-up', async (t) => {
   const { call, events } = await withFixture(t, { agyPicker: true });
-  assert.equal((await call('catalog')).agyPicker, undefined);
-  const pick = (await call('catalog', { agyPicker: true })).agyPicker.models[0];
-  assert.deepEqual(pick, {
-    model: 'gemini-4-neon',
-    name: 'Gemini 4 Neon',
-    efforts: ['low', 'medium', 'high', 'xhigh'],
-  });
+  const pick = (await call('list-models', { harness: 'agy' })).models[0];
+  assert.equal(pick.model, 'gemini-4-neon');
+  assert.deepEqual(pick.efforts, ['low', 'medium', 'high', 'xhigh']);
   const [agent] = await call('start', {
     requestId: 'neon-review',
     route: { model: 'Gemini 4 Neon (XHigh)', workspace: 'project' },
@@ -1144,8 +1135,7 @@ async function seedMessageTarget(root, dbFile, state, blocked) {
       .run(id, project, 'brief', JSON.stringify({ harness: 'Codex', adapter: 'Codex', model: 'test', workspace: 'worktree' }));
     const turn = Number(db.prepare("INSERT INTO turns(agent,batch,input,state,created,heartbeat) VALUES(?,?,'brief',?,?,?)")
       .run(id, batch, state, now, now).lastInsertRowid);
-    db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(project, batch, 'digest', batch);
-    db.prepare('INSERT INTO receipt_owners VALUES(?,?,?)').run(project, batch, 'owner');
+    db.prepare('INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)').run(project, batch, 'digest', batch, 'owner');
     db.prepare('INSERT OR IGNORE INTO store_reconciled VALUES(?,?,?)').run(project, 'owner', now);
     if (blocked === 'lock')
       db.prepare('INSERT INTO store_locks VALUES(?,?,?)').run('worktree:' + id, process.pid, now);
@@ -1249,12 +1239,6 @@ test('an agent question goes to its owning conversation and a sibling can finish
   assert.equal((await call('answer-agent',{...args,session:'owner'})).answered,true);
   assert.equal((await call('status',{agentId:agent.id,waitMs:3000})).turns[0].reply,'Agent used Markdown');
   await assert.rejects(call('followup',{agentId:agent.id,message:'follow up',session:'other'}),/conversation/);
-  const [inline] = await call('start',{route:route,message:'fixture:question',session:'owner',
-    requestId:'inline-question',inlineResult:true,returnToChat:true,waitMs:3000});
-  assert.equal(inline.question.questions[0].id,'format');
-  assert.equal(await call('completion',{requests:['inline-question'],session:'owner'}),null);
-  await call('answer-agent',{...args,session:'owner',question:inline.question.id});
-  await call('status',{agentId:inline.id,waitMs:3000});
 });
 
 test('question handoff keeps the agent identity and every choice, and accepts one complete reply', async t => {
@@ -1370,8 +1354,7 @@ test('reattaching restores simultaneous owned assignments and the peer that fini
     db.prepare("INSERT INTO agents(id,root,brief,route) VALUES(?,?,?,?)").run(id,project,name,route);
     db.prepare("INSERT INTO turns(agent,batch,input,state,created,started,ended) VALUES(?,?,'',?,?,?,?)")
       .run(id,batch,state,created,created,ended);
-    db.prepare("INSERT INTO receipts VALUES(?,?,?,?)").run(project,id,'digest',batch);
-    db.prepare("INSERT INTO receipt_owners VALUES(?,?,?)").run(project,id,session);
+    db.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)").run(project,id,'digest',batch,session);
     return batch;
   };
   const old = save('Old closed agent','here','done',10,20);
@@ -1403,11 +1386,9 @@ test('a chat sees and answers its agents after Claude changes into a project sub
     const project = await realpath(directory);
     db.prepare("INSERT INTO agents(id,root,brief,route) VALUES(?,?,?,?)")
       .run(agent,project,harness,JSON.stringify({harness,adapter:harness,model:'test'}));
-    const turn = db.prepare("INSERT INTO turns(agent,batch,input,state,created,started,heartbeat) VALUES(?,?,'','running',?,?,?)")
+    const turn = db.prepare("INSERT INTO turns(agent,batch,input,state,created,started,heartbeat,return_state) VALUES(?,?,'','running',?,?,?,'pending')")
       .run(agent,batch,now,now,now).lastInsertRowid;
-    db.prepare("INSERT INTO receipts VALUES(?,?,?,?)").run(project,request,'digest',batch);
-    db.prepare("INSERT INTO receipt_owners VALUES(?,?,?)").run(project,request,owner);
-    db.prepare("INSERT INTO chat_returns VALUES(?,'pending')").run(batch);
+    db.prepare("INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)").run(project,request,'digest',batch,owner);
     db.prepare("INSERT INTO agent_permission_targets VALUES(?,?,?,?,?,0)").run(turn,project,harness,'profile',harness);
     db.prepare("INSERT INTO agent_permissions(id,turn,description,decision) VALUES(?,?,?,NULL)").run(permission,turn,'Run check');
     return {agent,batch,request,turn,permission};
@@ -1439,8 +1420,7 @@ test('a chat sees and answers its agents after Claude changes into a project sub
   const follow = randomUUID(), op = randomUUID(), childRoot = await realpath(child);
   db.prepare("INSERT INTO turns(agent,batch,input,reply,state,created,started,ended) VALUES(?,?,'My follow-up','New reply','done',?,?,?)")
     .run(antigravity.agent,follow,now+2,now+3,now+4);
-  db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(childRoot,op,'digest',follow);
-  db.prepare('INSERT INTO receipt_owners VALUES(?,?,?)').run(childRoot,op,'followup-chat');
+  db.prepare('INSERT INTO receipts(root,op,digest,batch,session) VALUES(?,?,?,?,?)').run(childRoot,op,'digest',follow,'followup-chat');
   const other = {session:'followup-chat',agentId:antigravity.agent};
   const latest = await call('status',other);
   assert.deepEqual(latest.turns.map(t=>t.reply),['New reply']);

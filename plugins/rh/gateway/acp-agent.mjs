@@ -245,7 +245,7 @@ export async function runAcpSession(route, request, events, signal, editorSettin
     }
     accept();
     if (!text.trim()) throw Error(requests.outcome() || 'Turn ended without an assistant answer.');
-    return { reply: text, usage: acpUsage.turnUsage(result.usage), context: acpUsage.context() };
+    return { reply: text, usage: acpUsage.turnUsage(result.usage) };
   } catch (error) {
     if (!initialized && editorSettings && !signal.aborted && !(error instanceof HarnessSetupTimeout))
       throw new UnverifiedAntigravityEditor(error.message);
